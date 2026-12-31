@@ -1,0 +1,18 @@
+name: Windows build
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - run: cmake -S . -B build -G "Visual Studio 17 2022" -A x64
+      - run: cmake --build build --config Release --parallel
+      - run: ctest --test-dir build -C Release --output-on-failure
+      - run: cmake --build build --config Release --target package_trunk_bag_combiner
+      - uses: actions/upload-artifact@v4
+        with:
+          name: trunk-stash-combiner
+          path: build/trunk_bag_combiner-*.zip
+          if-no-files-found: error
