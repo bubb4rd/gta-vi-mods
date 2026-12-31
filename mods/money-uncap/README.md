@@ -1,8 +1,18 @@
+<div align="center">
+
 # Money Uncap
 
-Unofficial single-player mod. No affiliation with Rockstar Games, Take-Two Interactive or the VISE team.
+**Bank the whole take.**
 
-Standalone, opt-in VISE `.asi` plugin for offline single-player GTA VI that raises BuckMe Bank, Wallet, and Stash currency caps while keeping the BuckMe Offshore Invest goal, stash bags, and vehicle trunks vanilla — with clean trainer and Luau interoperability.
+Raise your BuckMe Bank, Wallet and Stash cash limits while keeping the $2 million Offshore Invest goal. Turn on **Remove Money Cap** when you’re ready.
+
+`v0.6.0` • `GTA VI 1.0.2.1` • `VISE 0.7.1+` • Offline story mode on Windows x64
+
+[All Mods](https://github.com/bubb4rd/gta-vi-mods#pick-your-mod) • [Compatibility](#compatibility) • [Features](#features) • [Installation](#installation) • [Settings](#settings) • [Troubleshooting](#troubleshooting) • [For Developers](#for-developers)
+
+</div>
+
+---
 
 ## Compatibility
 
@@ -13,6 +23,8 @@ Standalone, opt-in VISE `.asi` plugin for offline single-player GTA VI that rais
 | **Optional Integrations** | `vise-menu.asi` (auto-attaches under **Extensions → Money Uncap**, zero hard dependency), third-party trainers (`api.h`), Luau scripts (VISE Event Bus), economy mods (e.g., Hoodwink) |
 | **Save Safety** | Opt-in (`Off` by default), back up saves before changing limits; `protect_saved_balances` (`true` by default) prevents story save loads from clamping saved balances > `$2M` even after a fresh reinstall; live config persists outside the package folder in `config/money_uncap/` + `%LOCALAPPDATA%\GtaVIMods\money_uncap\` |
 
+---
+
 ## Features
 
 - **Single opt-in toggle + update/reinstall protection**: `Remove Money Cap` is off by default, while `Protect Saved Balances` is on by default so story save loads (`0x0288B4E0`/`0x0288CE90`) can preserve a previously saved `$2M+` balance even if you update or reinstall the mod. Live settings persist in `<runner_root>/config/money_uncap/money_uncap.json` and mirror to `%LOCALAPPDATA%\GtaVIMods\money_uncap\`.
@@ -21,18 +33,24 @@ Standalone, opt-in VISE `.asi` plugin for offline single-player GTA VI that rais
 - **Scoped strictly to protagonist cash**: Stash bags, vehicle trunks, and non-cash items retain their vanilla limits.
 - **Open trainer & mod interop**: Works with `vise-menu.asi`, standalone hotkeys, VISE Event Bus, and an exported C11 API (`money_uncap_get_api_v1`).
 
-## Installation & How to Run
+---
+
+## Installation
 
 Back up your story save first and close the game before updating.
 
-1. Build `money_uncap-0.6.0.zip` from the repository root using the build instructions below. Use the ZIP from `build/dist/`.
-2. Import the ZIP in Tequila or extract it into your runner's `packages/` folder so `packages/money_uncap/vise.mod.json` exists.
+1. Build `money_uncap-0.6.0.zip` from the repository root using the [build instructions](#for-developers). Use the ZIP from `build/dist/`.
+2. Import the ZIP through your runner or extract it once into its `packages/` folder so `packages/money_uncap/vise.mod.json` exists.
 3. Launch the game and toggle it on via either:
    - **VISE Mod Menu**: Open the menu (`Insert` or `F4`) → **Extensions → Money Uncap** → turn **Remove Money Cap** **On**. Confirm **Status** shows `Uncapped ($250,000,000/slot)`.
    - **Standalone (no `vise-menu.asi`)**: Set `"remove_money_cap": true` or `"toggle_hotkey": "F10"` in `money_uncap.json`.
 4. Open BuckMe on the phone — the card should show **`No Limit`** with no `Max Balance Reached` banner and the Offshore Invest card still at `Goal $2M`.
 
-## Configuration (`config/money_uncap/money_uncap.json`)
+---
+
+## Settings
+
+**Before disabling or removing Money Uncap**, back up your story save. Protect Saved Balances works during loading while the plugin is active. Normal gameplay limits return when you turn off uncapping.
 
 Live user settings are stored outside the package folder at `<runner_root>/config/money_uncap/money_uncap.json` (and mirrored to `%LOCALAPPDATA%\GtaVIMods\money_uncap\money_uncap.json`), with automatic one-time migration from legacy `mods/money_uncap/money_uncap.json`.
 
@@ -63,6 +81,8 @@ Live user settings are stored outside the package folder at `<runner_root>/confi
 | `buckme_limit_text` | `"No Limit"` | Text shown on BuckMe's limit pill while uncapped (`"No Limit"`, `""` to blank it, or `"Vanilla"` to keep numeric display) |
 | `hook_target` | `1.0.2.1` | Build, COFF timestamp, RVA, and 12-byte prologue guard; hooks stay in standby if a different game build is detected |
 
+---
+
 ## Examples & Mod Interop
 
 ### VISE Event Bus (Luau & C++ mods)
@@ -81,7 +101,7 @@ end)
 
 ### Third-Party C/C++ Trainers (`include/money_uncap/api.h`)
 
-The release ZIP ships `include/money_uncap/api.h`. Bind dynamically with zero hard dependency:
+The ZIP ships `include/money_uncap/api.h`. Bind dynamically with zero hard dependency:
 
 ```c
 HMODULE mod = GetModuleHandleW(L"money_uncap.asi");
@@ -94,15 +114,22 @@ if (mod) {
 }
 ```
 
-## Troubleshooting & Diagnostics
+---
+
+## Troubleshooting
 
 - **Verify hooks loaded**: Check `vise.log` for `[MoneyUncap] 1.0.2.1 backend active: GetItemMaxQty=ok, CalcContainerSlotRoom=ok, DbGetItemMaxCount=ok`.
 - **Dump live diagnostics**: Click **Extensions → Money Uncap → Dump 1.0.2.1 Cap Diagnostics** (or emit `money_uncap:diag`) to write `money_uncap_diag.log` with live balances, `VISE::_BANK_ROOM()`, resolved DB1 slots, `CItemInfo::cap_arr`, `CAP_QUERY_TRACE`, and `BUCKME_TEXT_LABELS`.
 - **Standby mode**: If your game build or COFF timestamp does not match `1.0.2.1` (`0x6AF783D4`), hooks are skipped safely instead of patching unknown code.
 
-## Build from Source
+---
 
-From an x64 Visual Studio Developer shell at the repository root:
+## For Developers
+
+<details>
+<summary><strong>Build from Source (Windows x64 MSVC + Ninja)</strong></summary>
+
+Use CMake 3.24+, Ninja and Visual Studio 2022 or newer. Run these commands from the repository root in an x64 Visual Studio Developer PowerShell.
 
 ```powershell
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=cl
@@ -111,8 +138,14 @@ ctest --test-dir build -R money_uncap --output-on-failure
 cmake --build build --target package_money_uncap
 ```
 
-The release ZIP is written to `build/dist/money_uncap-0.6.0.zip`.
+The ZIP is written to `build/dist/money_uncap-0.6.0.zip`.
 
-## License & Credits
+</details>
 
-MIT licensed ([LICENSE](../../LICENSE)). Built with [VISE](https://github.com/letilav0/VISE) ([VISE license](../../third_party/vise/LICENSE)).
+---
+
+## Licensing
+
+Original code uses the [MIT License](https://github.com/bubb4rd/gta-vi-mods/blob/main/LICENSE). The [VISE SDK license](https://github.com/bubb4rd/gta-vi-mods/blob/main/third_party/vise/LICENSE) also applies to the bundled SDK headers. The ZIP includes both notices as `LICENSE` and `LICENSE-VISE`.
+
+This unofficial project is unaffiliated with Rockstar Games, Take-Two Interactive or the VISE team.
