@@ -1,5 +1,7 @@
 # Phone Do Not Disturb
 
+Unofficial single-player mod. No affiliation with Rockstar Games, Take-Two Interactive or the VISE team.
+
 Standalone VISE `.asi` plugin for offline single-player GTA VI that adds a one-tap **Do Not Disturb** phone icon and native Pause Menu Settings toggles to silence texts, incoming calls, Snapmatic/social alerts, BuckMe/world toasts, `[↑]` notification prompts, and phone chimes/ringtones until toggled off.
 
 ## Compatibility
@@ -27,7 +29,7 @@ Standalone VISE `.asi` plugin for offline single-player GTA VI that adds a one-t
 Back up your story save first and close the game before updating.
 
 1. Ensure you are running **VISE `1.2.1+`** on GTA VI `1.0.2.1`.
-2. Download `phone_dnd-0.2.0.zip` (or build it from source).
+2. Build `phone_dnd-0.2.2.zip` from the repository root using the build instructions below. Use the ZIP from `build/dist/`.
 3. Import the ZIP in Tequila or extract it into your runner's `packages/` folder so `packages/phone_dnd/vise.mod.json` exists.
 4. Launch the game and toggle **Do Not Disturb** via any of:
    - **Phone Home Screen**: Pull up the phone and click the **Do Not Disturb** crescent-moon icon.
@@ -89,7 +91,7 @@ ctest --test-dir build -R phone_dnd --output-on-failure
 cmake --build build --target package_phone_dnd
 ```
 
-The release ZIP is written to `build/dist/phone_dnd-0.2.0.zip`.
+The release ZIP is written to `build/dist/phone_dnd-0.2.2.zip`.
 
 ## License & Credits
 

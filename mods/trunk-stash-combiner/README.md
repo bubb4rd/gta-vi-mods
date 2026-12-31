@@ -1,5 +1,7 @@
 # Trunk Stash Combiner
 
+Unofficial single-player mod. No affiliation with Rockstar Games, Take-Two Interactive or the VISE team.
+
 Quality-of-life VISE mod (`.asi` + companion Luau UI) for offline single-player GTA VI that consolidates stowed vehicle trunk stash bags and lets you top up matching loot categories even when every trunk bag slot is full.
 
 ## Compatibility
@@ -22,7 +24,7 @@ Quality-of-life VISE mod (`.asi` + companion Luau UI) for offline single-player 
 
 Back up your save first and close the game before updating.
 
-1. Download `trunk_bag_combiner-1.2.0.zip` (or build it from source).
+1. Build `trunk_bag_combiner-1.2.0.zip` from the repository root using the build instructions below. Use the ZIP from `build/dist/`.
 2. Import the ZIP in Tequila or extract it into your runner's `packages/` folder so `packages/trunk_bag_combiner/vise.mod.json` exists. Remove any older standalone copy of the plugin or script to avoid duplicates.
 3. Launch the game and open **Trunk Stash Combiner** in the VISE menu (optional: enable **Dry-Run Preview Mode** first to preview without modifying inventory).
 4. Park a vehicle with stash bags in the trunk, stand near the rear, and press **F9** (**LB + D-Pad Up**) to inspect or **F8** (**LB + D-Pad Down**) to combine.

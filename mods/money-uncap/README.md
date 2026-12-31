@@ -1,5 +1,7 @@
 # Money Uncap
 
+Unofficial single-player mod. No affiliation with Rockstar Games, Take-Two Interactive or the VISE team.
+
 Standalone, opt-in VISE `.asi` plugin for offline single-player GTA VI that raises BuckMe Bank, Wallet, and Stash currency caps while keeping the BuckMe Offshore Invest goal, stash bags, and vehicle trunks vanilla — with clean trainer and Luau interoperability.
 
 ## Compatibility
@@ -9,11 +11,11 @@ Standalone, opt-in VISE `.asi` plugin for offline single-player GTA VI that rais
 | **Game Build** | `1.0.2.1` (`game_scarlett_master.exe`, COFF `0x6AF783D4`) |
 | **VISE** | `0.7.1+` (ABI 1.6 `hooks` capability; `VISE::_SET_TEXT_LABEL` for BuckMe `No Limit` polish) |
 | **Optional Integrations** | `vise-menu.asi` (auto-attaches under **Extensions → Money Uncap**, zero hard dependency), third-party trainers (`api.h`), Luau scripts (VISE Event Bus), economy mods (e.g., Hoodwink) |
-| **Save Safety** | Opt-in (`Off` by default), 100% reversible when Off/unloaded; `protect_saved_balances` (`true` by default) prevents story save loads from clamping saved balances > `$2M` even after a fresh reinstall; live config persists outside the package folder in `config/money_uncap/` + `%LOCALAPPDATA%\GtaVIMods\money_uncap\` |
+| **Save Safety** | Opt-in (`Off` by default), back up saves before changing limits; `protect_saved_balances` (`true` by default) prevents story save loads from clamping saved balances > `$2M` even after a fresh reinstall; live config persists outside the package folder in `config/money_uncap/` + `%LOCALAPPDATA%\GtaVIMods\money_uncap\` |
 
 ## Features
 
-- **Single opt-in toggle + update/reinstall protection**: `Remove Money Cap` is off by default, while `Protect Saved Balances` is on by default so story save loads (`0x0288B4E0`/`0x0288CE90`) never clamp a previously saved `$2M+` balance even if you update or reinstall the mod. Live settings persist in `<runner_root>/config/money_uncap/money_uncap.json` and mirror to `%LOCALAPPDATA%\GtaVIMods\money_uncap\`.
+- **Single opt-in toggle + update/reinstall protection**: `Remove Money Cap` is off by default, while `Protect Saved Balances` is on by default so story save loads (`0x0288B4E0`/`0x0288CE90`) can preserve a previously saved `$2M+` balance even if you update or reinstall the mod. Live settings persist in `<runner_root>/config/money_uncap/money_uncap.json` and mirror to `%LOCALAPPDATA%\GtaVIMods\money_uncap\`.
 - **32-bit-safe multi-tier Bank uncapping**: Uses `$250,000,000/slot` (`ceiling / 8`) across dynamically resolved protagonist Bank, Wallet, and Stash slots — giving **`$1,000,000,000` (`$1B`)** across 4 unlocked bank tiers and up to `$1,500,000,000` across all 6 finite tiers without overflowing BuckMe's 32-bit signed slot-sum script.
 - **BuckMe UI polish**: Clears the `Max Balance Reached` warning banner, keeps the **Offshore Invest / Family Goal** untouched at vanilla `$2M` (excludes `PATHSET_BANK_GOAL` `0x54A4FBDB`), and cleanly replaces BuckMe's `Limit $...` pill text with **`No Limit`** via `VISE::_SET_TEXT_LABEL` (restored via `VISE::_CLEAR_TEXT_LABEL` when Off).
 - **Scoped strictly to protagonist cash**: Stash bags, vehicle trunks, and non-cash items retain their vanilla limits.
@@ -23,7 +25,7 @@ Standalone, opt-in VISE `.asi` plugin for offline single-player GTA VI that rais
 
 Back up your story save first and close the game before updating.
 
-1. Download `money_uncap-0.6.0.zip` (or build it from source).
+1. Build `money_uncap-0.6.0.zip` from the repository root using the build instructions below. Use the ZIP from `build/dist/`.
 2. Import the ZIP in Tequila or extract it into your runner's `packages/` folder so `packages/money_uncap/vise.mod.json` exists.
 3. Launch the game and toggle it on via either:
    - **VISE Mod Menu**: Open the menu (`Insert` or `F4`) → **Extensions → Money Uncap** → turn **Remove Money Cap** **On**. Confirm **Status** shows `Uncapped ($250,000,000/slot)`.
