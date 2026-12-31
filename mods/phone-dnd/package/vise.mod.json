@@ -1,0 +1,10 @@
+{
+  "schema": "vise.mod.v1",
+  "id": "phone_dnd",
+  "name": "Phone Do Not Disturb",
+  "version": "0.2.2",
+  "plugins": [
+    "plugins/phone_dnd.asi"
+  ],
+  "load_order": 0
+}

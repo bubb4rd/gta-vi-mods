@@ -2,8 +2,11 @@
 #include "trunk_combiner/config.hpp"
 #include "trunk_combiner/ipc_protocol.hpp"
 
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <filesystem>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -751,6 +754,245 @@ void test_carried_split_and_stowed_donors()
     CHECK(!plan_trunk_consolidation({a,c}).has_work);
 }
 
+void test_shared_budget_phase2_never_emits_zero_guid_donor()
+{
+    // Bag 0: 1/2 slots used, 80/100 weight (Item A = 80).
+    // Bag 1: 1/2 slots used, 60/100 weight (Item B = 60).
+    // Bag 2: 1/2 slots used, 10/100 weight (Item C = 10).
+    // Phase 2 can move Item C into Bag 0 (80+10=90) or Bag 1 (60+10=70). Force Bag 0 full
+    // in slot count first, or arrange so Bag 2 empties into Bag 1 (creating a zero-GUID stack
+    // in Bag 1) and Bag 1 could otherwise try to empty into Bag 0.
+    auto b0 = make_inv_bag(0, 0x11223344u, /*max_slots=*/3u, /*max_units=*/100);
+    b0.items.push_back(make_stack(1, 0xA001u, 0xF001u, 15, 20, /*weight=*/5)); // 75/100
+    // Fill Bag 0 so Item C (weight 30) doesn't fit in Bag 0, only in Bag 1!
+    auto b1 = make_inv_bag(1, 0x11223344u, /*max_slots=*/3u, /*max_units=*/100);
+    b1.items.push_back(make_stack(2, 0xB002u, 0xF002u, 10, 20, /*weight=*/2)); // 20/100
+    auto b2 = make_inv_bag(2, 0x11223344u, /*max_slots=*/3u, /*max_units=*/100);
+    b2.items.push_back(make_stack(3, 0xC003u, 0xF003u, 1, 5, /*weight=*/30)); // 30/100
+
+    // Note: Bag 0 has 25 free, so Item C (30) moves from Bag 2 -> Bag 1 (now 50/100 with zero-GUID Item C).
+    // Next, Phase 2 tries Bag 1 as donor into Bag 0. Item B (20) fits in Bag 0, Item C (30) does not,
+    // AND even if Item C's weight were 10 (fits in Bag 0!), Bag 1 must NEVER emit a zero-GUID TransferOp!
+    const MergePlan p1 = plan_trunk_consolidation({b0, b1, b2});
+    CHECK(p1.valid);
+    for (const auto& op : p1.item_transfers)
+        CHECK(!op.src_item_guid.is_zero());
+
+    // Direct regression case: Bag 0 has 25 free, Bag 1 has 10 weight (1 item), Bag 2 has 10 weight (1 item).
+    // Suppose Bag 0 has a locked slot blocker so Bag 2 can't empty into Bag 0? Better:
+    // Bag 0 cap 100 (weight 30 -> 70 free), Bag 1 cap 100 (weight 20 -> 80 free), Bag 2 cap 100 (weight 15).
+    // Bag 2 fills Bag 0 first in normal order; force Bag 2 -> Bag 1 via max_distinct_slots on Bag 0?
+    // Even simpler: Bag 0 has Item A (qty 2, weight 10 = 20, max_slots=3, max_units=50),
+    // Bag 1 has Item B (qty 1, weight 10 = 10, max_slots=3, max_units=50),
+    // Bag 2 has Item C (qty 1, weight 15 = 15) + Item D (qty 1, weight 20 = 20): total 35 > Bag 0's 30 free,
+    // fits in Bag 1's 40 free -> Bag 2 drains completely into Bag 1 (giving Bag 1 zero-GUID C and D)!
+    // Then Bag 1 (original B=10 + new C=15 + new D=20) is considered as donor for Bag 0 (30 free):
+    // B + C = 25 would fit in Bag 0 if zero-GUID C were not blocked!
+    auto d0 = make_inv_bag(0, 0x11223344u, /*max_slots=*/4u, /*max_units=*/50);
+    d0.items.push_back(make_stack(10, 0xA001u, 0xF001u, 2, 10, /*weight=*/10)); // 20/50 (30 free)
+    auto d1 = make_inv_bag(1, 0x11223344u, /*max_slots=*/4u, /*max_units=*/50);
+    d1.items.push_back(make_stack(11, 0xB002u, 0xF002u, 1, 10, /*weight=*/10)); // 10/50 (40 free)
+    auto d2 = make_inv_bag(2, 0x11223344u, /*max_slots=*/4u, /*max_units=*/50);
+    d2.items.push_back(make_stack(12, 0xC003u, 0xF003u, 1, 10, /*weight=*/15));
+    d2.items.push_back(make_stack(13, 0xD004u, 0xF004u, 1, 10, /*weight=*/20)); // 35/50
+    // Sort order: d2 (70%), d0 (40%), d1 (20%) -> make d0 highest fill (50/60), d1 (10/60), d2 (35/60? no, lower than d1):
+    // Use d0 (40/70 = 57%, 30 free), d1 (25/70 = 36%, 45 free), d2 (20/70 = 28%, 1 item wt 20).
+    // Even direct: d0 has 1/2 slots (Item A full), d1 has 1/3 slots, d2 has 2 items (fits in d1, not d0's 1 free slot).
+    auto s0 = make_inv_bag(0, 0x11223344u, /*max_slots=*/2u, /*max_units=*/100);
+    s0.items.push_back(make_stack(20, 0xA001u, 0xF001u, 5, 10, /*weight=*/10)); // 50% (1 free slot)
+    auto s1 = make_inv_bag(1, 0x11223344u, /*max_slots=*/4u, /*max_units=*/100);
+    s1.items.push_back(make_stack(21, 0xB002u, 0xF002u, 4, 10, /*weight=*/10)); // 40% (3 free slots)
+    auto s2 = make_inv_bag(2, 0x11223344u, /*max_slots=*/4u, /*max_units=*/100);
+    s2.items.push_back(make_stack(22, 0xC003u, 0xF003u, 1, 10, /*weight=*/10));
+    s2.items.push_back(make_stack(23, 0xD004u, 0xF004u, 1, 10, /*weight=*/10)); // 20% (2 items)
+    const MergePlan p2 = plan_trunk_consolidation({s0, s1, s2});
+    CHECK(p2.valid);
+    CHECK(p2.bags_freed == 1u);
+    for (const auto& op : p2.item_transfers)
+        CHECK(!op.src_item_guid.is_zero());
+    CHECK(verify_merge_plan_conservation({s0, s1, s2}, p2));
+}
+
+void test_locked_first_duplicate_stack_and_verifier_op_checks()
+{
+    // Destination bag has TWO stacks of (0xA001, 0xF001): first is locked (qty 5), second is unlocked (qty 6), cap 15.
+    // Donor has qty 10 -> should top up unlocked sibling by exactly 4 (5 + 6 + 4 = 15), leaving 6 in donor.
+    auto b0 = make_inv_bag(0, 0x11223344u, /*max_slots=*/4u);
+    auto locked = make_stack(1, 0xA001u, 0xF001u, 5, 15);
+    locked.locked_or_equipped = true;
+    auto unlocked = make_stack(2, 0xA001u, 0xF001u, 6, 15);
+    b0.items.push_back(locked);
+    b0.items.push_back(unlocked);
+
+    auto b1 = make_inv_bag(1, 0x11223344u, /*max_slots=*/4u);
+    b1.items.push_back(make_stack(3, 0xA001u, 0xF001u, 10, 15));
+
+    MergePlan plan = plan_trunk_consolidation({b0, b1});
+    CHECK(plan.valid && plan.has_work);
+    CHECK(plan.item_transfers.size() == 1u);
+    CHECK(plan.item_transfers[0].move_quantity == 4);
+    CHECK(plan.item_transfers[0].dst_item_guid == unlocked.guid);
+    CHECK(verify_merge_plan_conservation({b0, b1}, plan));
+
+    // Verifier must reject a tampered zero-GUID TransferOp.
+    MergePlan bad_guid = plan;
+    bad_guid.item_transfers[0].src_item_guid = {};
+    CHECK(!verify_merge_plan_conservation({b0, b1}, bad_guid));
+
+    // Verifier must reject a tampered move_quantity that diverges from simulated_after.
+    MergePlan bad_qty = plan;
+    bad_qty.item_transfers[0].move_quantity = 3;
+    bad_qty.item_transfers[0].src_qty_after = 7;
+    bad_qty.item_transfers[0].dst_qty_after = 9;
+    CHECK(!verify_merge_plan_conservation({b0, b1}, bad_qty));
+
+    // If ONLY a locked matching stack exists in dst, planner must NOT create a duplicate stack.
+    auto b0_only_locked = make_inv_bag(0, 0x11223344u, /*max_slots=*/4u);
+    b0_only_locked.items.push_back(locked);
+    const MergePlan no_dup = plan_trunk_consolidation({b0_only_locked, b1});
+    CHECK(no_dup.valid && !no_dup.has_work);
+}
+
+void test_carried_cash_moved_tracked_in_plan()
+{
+    TrunkBag stowed{};
+    stowed.bag_index = 0u;
+    stowed.storage_kind = BagStorageKind::AttachedObjectLootCash;
+    stowed.entity_lo = 1u;
+    stowed.loot_cash = 52000;
+    stowed.max_loot_cash = 60000;
+
+    TrunkBag carried{};
+    carried.bag_index = 1u;
+    carried.carried = true;
+    carried.storage_kind = BagStorageKind::AttachedObjectLootCash;
+    carried.entity_lo = 2u;
+    carried.loot_cash = 15000;
+    carried.max_loot_cash = 60000;
+
+    const MergePlan plan = plan_trunk_consolidation({stowed, carried});
+    CHECK(plan.valid && plan.has_work);
+    CHECK(plan.total_cash_moved == 8000);
+    CHECK(plan.carried_cash_moved == 8000);
+    CHECK(plan.bags_freed == 0u);
+    CHECK(verify_merge_plan_conservation({stowed, carried}, plan));
+}
+
+void test_config_hardening_gamepad_hotkeys_hud_and_categories()
+{
+    const std::string ini = R"(
+[timing]
+settle_delay_ms = -100
+max_vehicle_distance_m = 99.0
+
+[hotkeys]
+combine_hotkey_vk = F6
+inspect_hotkey_vk = None
+
+[gamepad]
+gamepad_enabled = true
+gamepad_combine_buttons = L1+DOWN
+gamepad_inspect_buttons = LB+RB
+
+[hud]
+hud_anchor = bottom_right
+hud_inset_x_pct = 12.5
+hud_inset_y_pct = 40.0
+
+[categories]
+0xCF6CFB06 = Fine Jewelry
+0x12345678 = Gold Bars
+)";
+
+    Config cfg{};
+    parse_config_ini(ini, cfg);
+    CHECK(cfg.settle_delay_ms == 550u); // negative token rejected, keeps default
+    CHECK(cfg.max_vehicle_distance_m == 25.0f); // clamped max
+    CHECK(cfg.combine_hotkey_vk == 0x75u); // F6
+    CHECK(vk_to_key_name(cfg.combine_hotkey_vk) == "F6");
+    CHECK(cfg.inspect_hotkey_vk == 0u); // None
+    CHECK(vk_to_key_name(cfg.inspect_hotkey_vk) == "None");
+    CHECK(cfg.gamepad_enabled);
+    CHECK(cfg.gamepad_combine_mask == (kGamepadLB | kGamepadDpadDown));
+    CHECK(cfg.gamepad_inspect_mask == (kGamepadLB | kGamepadRB));
+    CHECK(format_gamepad_chord(cfg.gamepad_combine_mask) == "LB+DPAD_DOWN");
+    CHECK(format_gamepad_chord_short(cfg.gamepad_combine_mask) == "LB+DN");
+    CHECK(cfg.hud_anchor == static_cast<uint8_t>(HudAnchor::BottomRight));
+    CHECK(std::string(hud_anchor_name(cfg.hud_anchor)) == "bottom_right");
+    CHECK(cfg.hud_inset_x_pct == 12.5f);
+    CHECK(cfg.hud_inset_y_pct == 25.0f); // clamped max
+    CHECK(resolve_category_label(0xCF6CFB06u, 0u, cfg) == "Fine Jewelry");
+    CHECK(resolve_category_label(0x12345678u, 0u, cfg) == "Gold Bars");
+    CHECK(resolve_category_label(0xF7F74450u, 0u, cfg) == "Narcotics");
+    CHECK(resolve_category_label(0u, 0u, cfg) == "Unidentified");
+
+    // Atomic file save + reload roundtrip.
+    const auto tmp_path = (std::filesystem::temp_directory_path() / "trunk_combiner_unit_cfg.ini").string();
+    CHECK(save_config_file(tmp_path, cfg));
+    Config loaded{};
+    CHECK(load_config_file(tmp_path, loaded));
+    std::error_code ec;
+    std::filesystem::remove(tmp_path, ec);
+    CHECK(loaded.combine_hotkey_vk == 0x75u);
+    CHECK(loaded.inspect_hotkey_vk == 0u);
+    CHECK(loaded.gamepad_combine_mask == cfg.gamepad_combine_mask);
+    CHECK(loaded.gamepad_inspect_mask == cfg.gamepad_inspect_mask);
+    CHECK(loaded.hud_anchor == cfg.hud_anchor);
+    CHECK(loaded.hud_inset_x_pct == 12.5f);
+    CHECK(loaded.hud_inset_y_pct == 25.0f);
+    CHECK(resolve_category_label(0x12345678u, 0u, loaded) == "Gold Bars");
+}
+
+void test_gamepad_chord_detector_edge_trigger()
+{
+    GamepadChordDetector det{};
+    const uint16_t comb = kGamepadLB | kGamepadDpadDown;
+    const uint16_t insp = kGamepadLB | kGamepadDpadUp;
+
+    CHECK(det.update(0u, comb, insp) == GamepadAction::None);
+    CHECK(det.update(kGamepadLB, comb, insp) == GamepadAction::None);
+    CHECK(det.update(comb, comb, insp) == GamepadAction::Combine);
+    // Holding the chord must NOT repeat.
+    CHECK(det.update(comb, comb, insp) == GamepadAction::None);
+    // Releasing DPAD_DOWN while still holding LB, then tapping DPAD_UP triggers Inspect once.
+    CHECK(det.update(kGamepadLB, comb, insp) == GamepadAction::None);
+    CHECK(det.update(insp, comb, insp) == GamepadAction::Inspect);
+    CHECK(det.update(insp, comb, insp) == GamepadAction::None);
+}
+
+void test_ipc_json_hardening_and_rich_category_inspect()
+{
+    // Keys embedded inside string values must NOT be matched as real JSON fields.
+    const std::string tricky =
+        R"({"last_status":"fake \"dry_run\":true here","dry_run":false,"hud_inset_x_pct":12.5,"combine_hotkey_name":"F6"})";
+    CHECK(ipc::json_get_bool(tricky, "dry_run") == false);
+    CHECK(ipc::json_get_float(tricky, "hud_inset_x_pct").value_or(0.0) == 12.5);
+    CHECK(ipc::json_get_string(tricky, "combine_hotkey_name").value_or("") == "F6");
+
+    Config cfg{};
+    cfg.category_labels[0x12345678u] = "Gold Bars";
+    auto bag = stash(0);
+    bag.locked_or_equipped = true;
+    bag.lock_reason = "incomplete_scan";
+    bag.items = {
+        loot(1, 0x1111u, 0x12345678u, 3, 10000),
+        loot(2, 0x2222u, 0u, 2, 100), // unidentified category
+    };
+    VehicleTrunkSnapshot snap{};
+    snap.vehicle_valid = true;
+    snap.distance_to_player = std::numeric_limits<float>::quiet_NaN();
+    snap.bags = {bag};
+    const MergePlan plan = plan_trunk_consolidation(snap.bags);
+    const std::string json = ipc::build_inspect_json(snap, plan, cfg);
+    CHECK(json.find("\"distance_m\":0,") != std::string::npos); // NaN sanitized
+    CHECK(json.find("\"locked\":true") != std::string::npos);
+    CHECK(json.find("\"lock_reason\":\"incomplete_scan\"") != std::string::npos);
+    CHECK(json.find("\"name\":\"Gold Bars\"") != std::string::npos);
+    CHECK(json.find("\"remaining\":69800") != std::string::npos); // 100000 - (30000 + 200 unid)
+    CHECK(json.find("\"unidentified_items\":2") != std::string::npos);
+    CHECK(json.find("\"unidentified_weight\":200") != std::string::npos);
+}
+
 } // namespace
 
 int main()
@@ -779,11 +1021,17 @@ int main()
     test_vanilla_98800_snap_full_behavior();
     test_preexisting_overfilled_bag_untouched_while_others_merge();
     test_untagged_zero_weight_unlimited_items_refused_safely();
+    test_shared_budget_phase2_never_emits_zero_guid_donor();
+    test_locked_first_duplicate_stack_and_verifier_op_checks();
+    test_carried_cash_moved_tracked_in_plan();
+    test_config_hardening_gamepad_hotkeys_hud_and_categories();
+    test_gamepad_chord_detector_edge_trigger();
+    test_ipc_json_hardening_and_rich_category_inspect();
 
     if (g_failures > 0) {
         std::fprintf(stderr, "TOTAL FAILURES: %d\n", g_failures);
         return EXIT_FAILURE;
     }
-    std::printf("All trunk_bag_combiner unit tests PASSED (24/24).\n");
+    std::printf("All trunk_bag_combiner unit tests PASSED (30/30).\n");
     return EXIT_SUCCESS;
 }

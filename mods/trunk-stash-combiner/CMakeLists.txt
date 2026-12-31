@@ -13,7 +13,7 @@ endif()
 
 add_library(trunk_combiner_core STATIC src/config.cpp src/combiner_core.cpp src/ipc_protocol.cpp)
 target_include_directories(trunk_combiner_core PUBLIC include)
-target_link_libraries(trunk_combiner_core PUBLIC vise::sdk_cpp)
+target_link_libraries(trunk_combiner_core PUBLIC vise::sdk_cpp gta6_mods::common)
 
 add_library(trunk_combiner_inventory STATIC src/scarlett_inventory.cpp src/vehicle_trunk_scanner.cpp)
 target_link_libraries(trunk_combiner_inventory PUBLIC trunk_combiner_core)
@@ -46,16 +46,17 @@ endif()
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "package/vise.mod.json")
 set(stage "${CMAKE_CURRENT_BINARY_DIR}/release/$<CONFIG>")
 set(pkg "${stage}/trunk_bag_combiner")
+set(dist_dir "${CMAKE_BINARY_DIR}/dist")
 add_custom_target(package_trunk_bag_combiner
-    COMMAND ${CMAKE_COMMAND} -E make_directory "${pkg}/plugins" "${pkg}/scripts"
+    COMMAND ${CMAKE_COMMAND} -E make_directory "${pkg}/plugins" "${pkg}/scripts" "${dist_dir}"
     COMMAND ${CMAKE_COMMAND} -E copy "$<TARGET_FILE:trunk_bag_combiner>" "${pkg}/plugins/"
-    COMMAND ${CMAKE_COMMAND} -E copy package/vise.mod.json package/trunk_bag_combiner.ini
+    COMMAND ${CMAKE_COMMAND} -E copy package/vise.mod.json package/trunk_bag_combiner.defaults.ini
             "${CMAKE_SOURCE_DIR}/LICENSE" README.md "${pkg}/"
     COMMAND ${CMAKE_COMMAND} -E copy package/scripts/main.luau "${pkg}/scripts/"
     COMMAND ${CMAKE_COMMAND} -E copy "${CMAKE_SOURCE_DIR}/third_party/vise/LICENSE" "${pkg}/LICENSE-VISE"
     COMMAND ${CMAKE_COMMAND} -E chdir "${stage}" ${CMAKE_COMMAND} -E tar cf
-            "${CMAKE_BINARY_DIR}/trunk_bag_combiner-${PROJECT_VERSION}.zip" --format=zip --
-            trunk_bag_combiner/vise.mod.json trunk_bag_combiner/trunk_bag_combiner.ini
+            "${dist_dir}/trunk_bag_combiner-${PROJECT_VERSION}.zip" --format=zip --
+            trunk_bag_combiner/vise.mod.json trunk_bag_combiner/trunk_bag_combiner.defaults.ini
             trunk_bag_combiner/plugins/$<TARGET_FILE_NAME:trunk_bag_combiner>
             trunk_bag_combiner/scripts/main.luau trunk_bag_combiner/LICENSE
             trunk_bag_combiner/LICENSE-VISE trunk_bag_combiner/README.md

@@ -1,18 +1,34 @@
 name: Windows build
-on: [push, pull_request]
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
 permissions:
   contents: read
+
 jobs:
-  test:
+  build-and-test:
     runs-on: windows-2022
     steps:
       - uses: actions/checkout@v4
-      - run: cmake -S . -B build -G "Visual Studio 17 2022" -A x64
-      - run: cmake --build build --config Release --parallel
-      - run: ctest --test-dir build -C Release --output-on-failure
-      - run: cmake --build build --config Release --target package_trunk_bag_combiner
-      - uses: actions/upload-artifact@v4
+
+      - name: Configure
+        run: cmake -S . -B build -G "Visual Studio 17 2022" -A x64
+
+      - name: Build all mods and tests
+        run: cmake --build build --config Release --parallel
+
+      - name: Run offline unit and ABI tests
+        run: ctest --test-dir build -C Release --output-on-failure
+
+      - name: Package all release ZIPs
+        run: cmake --build build --config Release --target package_all
+
+      - name: Upload packaged mods
+        uses: actions/upload-artifact@v4
         with:
-          name: trunk-stash-combiner
-          path: build/trunk_bag_combiner-*.zip
+          name: gta-vi-mods-packages
+          path: build/dist/*.zip
           if-no-files-found: error

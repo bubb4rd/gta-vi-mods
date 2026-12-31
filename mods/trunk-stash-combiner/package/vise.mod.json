@@ -2,7 +2,7 @@
   "schema": "vise.mod.v1",
   "id": "trunk_bag_combiner",
   "name": "Trunk Stash Combiner",
-  "version": "1.1.1",
+  "version": "1.2.0",
   "entry": "scripts/main.luau",
   "plugins": [
     "plugins/trunk_bag_combiner.asi"

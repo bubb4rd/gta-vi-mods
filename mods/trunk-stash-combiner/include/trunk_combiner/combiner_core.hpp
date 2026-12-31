@@ -112,11 +112,14 @@ struct TrunkBag {
     int64_t max_loot_cash = 0;
 
     bool locked_or_equipped = false;
+    std::string lock_reason;
     std::vector<LootStack> items;
 
     [[nodiscard]] int64_t total_quantity() const noexcept;
     [[nodiscard]] int64_t total_weighted_units() const noexcept;
     [[nodiscard]] int64_t category_weight(uint32_t category) const noexcept;
+    [[nodiscard]] int64_t remaining_category_weight(uint32_t category) const noexcept;
+    [[nodiscard]] bool is_category_full(uint32_t category) const noexcept;
     [[nodiscard]] int64_t effective_weighted_units() const noexcept;
     [[nodiscard]] double fill_ratio() const noexcept;
     [[nodiscard]] bool is_empty() const noexcept;
@@ -184,6 +187,7 @@ struct MergePlan {
     int64_t total_units_moved = 0;
     int64_t carried_units_moved = 0;
     int64_t total_cash_moved = 0;
+    int64_t carried_cash_moved = 0;
     std::string reason;
 
     std::vector<TransferOp> item_transfers;

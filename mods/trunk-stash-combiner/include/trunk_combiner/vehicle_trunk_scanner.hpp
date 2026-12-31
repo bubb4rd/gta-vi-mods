@@ -34,6 +34,7 @@ struct ExecutionReport {
     bool ok = false;
     bool dry_run = false;
     bool automatic = false;
+    bool has_carried = false;
     int32_t vehicle_inv_id = -1;
     uint32_t bags_before = 0u;
     uint32_t bags_after = 0u;
@@ -44,6 +45,8 @@ struct ExecutionReport {
     int64_t units_moved = 0;
     int64_t carried_units_moved = 0;
     int64_t cash_moved = 0;
+    int64_t carried_cash_moved = 0;
+    std::vector<BagRemovalOp> pending_removals;
     std::string summary;
 };
 
@@ -78,8 +81,16 @@ struct ExecutionReport {
                                                  const MergePlan& plan,
                                                  const Config& cfg);
 
+// Re-checks and removes any emptied inventory bags whose transfer transaction had
+// not yet settled on the initial combine tick. Removes completed entries from `pending`.
+void confirm_or_retry_removals(vise::Host host,
+                               ScarlettInventoryEngine& engine,
+                               std::vector<BagRemovalOp>& pending,
+                               uint32_t& out_newly_freed) noexcept;
+
 // Formats a multi-line diagnostic tree dump suitable for vise.log.
 [[nodiscard]] std::string format_inspect_report(const VehicleTrunkSnapshot& snap,
-                                                const MergePlan& preview);
+                                                const MergePlan& preview,
+                                                const Config& cfg = {});
 
 } // namespace trunk_combiner

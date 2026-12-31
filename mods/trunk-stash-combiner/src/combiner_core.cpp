@@ -43,12 +43,7 @@ void fnv1a_mix(uint64_t& hash, const T& value) noexcept
 
 int64_t remaining_bag_units(const TrunkBag& bag, uint32_t category) noexcept
 {
-    if (bag.max_total_units <= 0)
-        return INT64_MAX;
-    const int64_t used = bag.per_category ? bag.category_weight(category) : bag.total_weighted_units();
-    if (bag.snap_full_units > 0 && used >= bag.snap_full_units)
-        return 0;
-    return (used >= bag.max_total_units) ? 0 : (bag.max_total_units - used);
+    return bag.remaining_category_weight(category);
 }
 
 uint32_t active_slot_count(const TrunkBag& bag) noexcept
@@ -132,16 +127,25 @@ void pack_into(TrunkBag& donor, TrunkBag& dst, bool allow_new,
     for (auto& src : donor.items) {
         if (ops.size() >= limit)
             break;
-        if (src.quantity <= 0 || src.locked_or_equipped)
+        if (src.quantity <= 0 || src.locked_or_equipped || src.guid.is_zero())
             continue;
         if (dst.per_category && (src.category_hash == 0u || src.unit_weight <= 0 ||
-                                 src.max_quantity == 0 || src.guid.is_zero()))
+                                 src.max_quantity == 0))
             continue;
 
-        auto match = std::find_if(dst.items.begin(), dst.items.end(), [&](const LootStack& st) {
-            return st.quantity > 0 && st.item_hash == src.item_hash && st.slot_hash == src.slot_hash;
-        });
-        const bool create = match == dst.items.end();
+        bool has_any_match = false;
+        auto match = dst.items.end();
+        for (auto it = dst.items.begin(); it != dst.items.end(); ++it) {
+            if (it->quantity > 0 && it->item_hash == src.item_hash && it->slot_hash == src.slot_hash) {
+                has_any_match = true;
+                if (!it->locked_or_equipped && match == dst.items.end())
+                    match = it;
+            }
+        }
+        // Never create a duplicate stack when a locked matching stack already occupies the slot.
+        if (has_any_match && match == dst.items.end())
+            continue;
+        const bool create = !has_any_match;
         if (create && !allow_new)
             continue;
         if (!create && dst.per_category &&
@@ -252,6 +256,8 @@ void plan_loot_cash_group(std::vector<TrunkBag>& sim,
             op.dst_cash_after = dst.loot_cash;
             plan.cash_transfers.push_back(op);
             plan.total_cash_moved += move;
+            if (donor.carried)
+                plan.carried_cash_moved += move;
         }
     }
 }
@@ -410,6 +416,23 @@ int64_t TrunkBag::category_weight(uint32_t category) const noexcept
             total += st.quantity * st.unit_weight;
     }
     return total;
+}
+
+int64_t TrunkBag::remaining_category_weight(uint32_t category) const noexcept
+{
+    if (max_total_units <= 0)
+        return INT64_MAX;
+    const int64_t used = per_category ? category_weight(category) : total_weighted_units();
+    if (snap_full_units > 0 && used >= snap_full_units)
+        return 0;
+    return (used >= max_total_units) ? 0 : (max_total_units - used);
+}
+
+bool TrunkBag::is_category_full(uint32_t category) const noexcept
+{
+    if (max_total_units <= 0)
+        return false;
+    return remaining_category_weight(category) <= 0;
 }
 
 int64_t TrunkBag::effective_weighted_units() const noexcept
@@ -572,7 +595,8 @@ MergePlan plan_trunk_consolidation(const std::vector<TrunkBag>& bags,
         plan.bags_to_remove.clear();
         plan.bags_after = plan.bags_before;
         plan.bags_freed = 0;
-        plan.total_units_moved = plan.total_cash_moved = plan.carried_units_moved = 0;
+        plan.total_units_moved = plan.total_cash_moved = plan.carried_units_moved =
+            plan.carried_cash_moved = 0;
         plan.reason = "Conservation check failed: " + verify_err;
         return plan;
     }
@@ -681,6 +705,82 @@ bool verify_merge_plan_conservation(const std::vector<TrunkBag>& before,
         return fail("Total loot cash not conserved");
     if (before_items != after_items)
         return fail("Total item quantities not conserved");
+
+    // Verify transfer operations themselves are well-formed and reproduce simulated_after.
+    std::map<uint32_t, std::size_t> bag_index_to_pos;
+    for (std::size_t i = 0u; i < before.size(); ++i)
+        bag_index_to_pos[before[i].bag_index] = i;
+
+    std::vector<std::map<std::pair<uint32_t, uint32_t>, int64_t>> replay_items(before.size());
+    std::vector<int64_t> replay_cash(before.size(), 0);
+    for (std::size_t i = 0u; i < before.size(); ++i) {
+        replay_cash[i] = before[i].loot_cash;
+        for (const auto& st : before[i].items) {
+            if (st.quantity > 0)
+                replay_items[i][{st.item_hash, st.slot_hash}] += st.quantity;
+        }
+    }
+
+    for (const auto& op : plan.item_transfers) {
+        const auto src_it = bag_index_to_pos.find(op.src_bag_index);
+        const auto dst_it = bag_index_to_pos.find(op.dst_bag_index);
+        if (src_it == bag_index_to_pos.end() || dst_it == bag_index_to_pos.end())
+            return fail("TransferOp references unknown bag_index");
+        if (src_it->second == dst_it->second)
+            return fail("TransferOp source and destination bag match");
+        if (op.move_quantity <= 0)
+            return fail("TransferOp has non-positive move_quantity");
+        if (op.src_item_guid.is_zero())
+            return fail("TransferOp has zero src_item_guid");
+        if (before[dst_it->second].carried)
+            return fail("TransferOp targets a carried bag");
+        if (op.src_qty_after != op.src_qty_before - op.move_quantity ||
+            op.dst_qty_after != op.dst_qty_before + op.move_quantity ||
+            op.src_qty_after < 0) {
+            return fail("TransferOp before/after quantities inconsistent");
+        }
+        const auto key = std::make_pair(op.item_hash, op.slot_hash);
+        auto& src_qty = replay_items[src_it->second][key];
+        if (src_qty < op.move_quantity)
+            return fail("TransferOp drains more than source bag holds");
+        src_qty -= op.move_quantity;
+        replay_items[dst_it->second][key] += op.move_quantity;
+    }
+
+    for (const auto& op : plan.cash_transfers) {
+        const auto src_it = bag_index_to_pos.find(op.src_bag_index);
+        const auto dst_it = bag_index_to_pos.find(op.dst_bag_index);
+        if (src_it == bag_index_to_pos.end() || dst_it == bag_index_to_pos.end())
+            return fail("CashTransferOp references unknown bag_index");
+        if (src_it->second == dst_it->second)
+            return fail("CashTransferOp source and destination bag match");
+        if (op.move_cash <= 0 || op.src_cash_after < 0)
+            return fail("CashTransferOp has invalid cash amount");
+        if (before[dst_it->second].carried)
+            return fail("CashTransferOp targets a carried bag");
+        if (replay_cash[src_it->second] < op.move_cash)
+            return fail("CashTransferOp drains more cash than source bag holds");
+        replay_cash[src_it->second] -= op.move_cash;
+        replay_cash[dst_it->second] += op.move_cash;
+    }
+
+    for (std::size_t i = 0u; i < plan.simulated_after.size(); ++i) {
+        if (replay_cash[i] != plan.simulated_after[i].loot_cash)
+            return fail("Replayed cash transfers do not match simulated_after");
+        std::map<std::pair<uint32_t, uint32_t>, int64_t> sim_pairs;
+        for (const auto& st : plan.simulated_after[i].items) {
+            if (st.quantity > 0)
+                sim_pairs[{st.item_hash, st.slot_hash}] += st.quantity;
+        }
+        for (auto it = replay_items[i].begin(); it != replay_items[i].end();) {
+            if (it->second == 0)
+                it = replay_items[i].erase(it);
+            else
+                ++it;
+        }
+        if (replay_items[i] != sim_pairs)
+            return fail("Replayed item transfers do not match simulated_after");
+    }
 
     // Verify no removed bag still contains loot.
     std::set<uint32_t> removed_indices;

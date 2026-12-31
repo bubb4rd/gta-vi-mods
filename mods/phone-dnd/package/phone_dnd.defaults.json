@@ -1,0 +1,15 @@
+{
+  "enabled": false,
+  "silence_texts": true,
+  "silence_calls": true,
+  "silence_snapmatic_social": true,
+  "silence_world_feeds": true,
+  "silence_phone_audio": true,
+  "suppress_phone_prompts": true,
+  "show_phone_tile": true,
+  "diagnostic_trace": false,
+  "toggle_hotkey": "None",
+  "hidden_hud_vis_nodes": [],
+  "extra_muted_soundbanks": [],
+  "extra_muted_cues": []
+}

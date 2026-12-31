@@ -5,6 +5,7 @@
 #include <vise.hpp>
 
 #include <array>
+#include <atomic>
 #include <cstdint>
 #include <string>
 
@@ -193,11 +194,16 @@ public:
     void reset() noexcept;
 
     [[nodiscard]] bool is_verified() const noexcept { return verified_; }
-    [[nodiscard]] bool has_tree_reader() const noexcept { return has_tree_reader_; }
-    [[nodiscard]] bool has_ecs_inspector() const noexcept { return has_ecs_inspector_; }
-    [[nodiscard]] bool has_tx_pipeline() const noexcept { return has_tx_pipeline_; }
-    [[nodiscard]] bool has_direct_qty() const noexcept { return has_direct_qty_; }
-    [[nodiscard]] bool is_faulted() const noexcept { return faulted_; }
+    [[nodiscard]] bool has_tree_reader() const noexcept { return has_tree_reader_ && !tree_faulted_; }
+    [[nodiscard]] bool has_ecs_inspector() const noexcept { return has_ecs_inspector_ && !ecs_faulted_; }
+    [[nodiscard]] bool has_tx_pipeline() const noexcept { return has_tx_pipeline_ && !tx_faulted_; }
+    [[nodiscard]] bool has_direct_qty() const noexcept { return has_direct_qty_ && !qty_faulted_; }
+    [[nodiscard]] bool is_faulted() const noexcept
+    {
+        return tree_faulted_ || ecs_faulted_ || tx_faulted_ || qty_faulted_ ||
+               db1_faulted_.load(std::memory_order_relaxed);
+    }
+    [[nodiscard]] std::string fault_summary() const;
 
     // Directly walks CInventory::roots[0..12] and recursive CInventoryItem children
     // for `inv_id` under MSVC SEH fault isolation (verified 1.0.2.1 offsets).
@@ -239,6 +245,14 @@ public:
                                       uint32_t* out_elem_size = nullptr,
                                       uint32_t max_handles = 64u) noexcept;
 
+    // Submits a single atomic add+remove transaction inside the same inventory `inv_id`.
+    bool submit_transfer_same_inv_tx(int32_t inv_id,
+                                     uint32_t item_hash,
+                                     const Guid16& src_item_guid,
+                                     const Guid16& dst_parent_guid,
+                                     uint32_t slot_hash,
+                                     int64_t amount) noexcept;
+
     // Submits an add-item change transaction on `dst_inv_id` under `dst_parent_guid` / `slot_hash`.
     bool submit_add_item_tx(int32_t dst_inv_id,
                             uint32_t item_hash,
@@ -271,7 +285,11 @@ private:
     bool has_ecs_inspector_ = false;
     bool has_tx_pipeline_ = false;
     bool has_direct_qty_ = false;
-    bool faulted_ = false;
+    bool tree_faulted_ = false;
+    bool ecs_faulted_ = false;
+    bool tx_faulted_ = false;
+    bool qty_faulted_ = false;
+    mutable std::atomic<bool> db1_faulted_{false};
 
     uintptr_t image_base_ = 0u;
     uint64_t image_size_ = 0u;

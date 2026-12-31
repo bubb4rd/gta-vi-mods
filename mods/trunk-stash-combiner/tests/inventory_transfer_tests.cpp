@@ -25,13 +25,29 @@ void check(bool ok, int line)
 struct Probe {
     unsigned calls = 0;
     unsigned reject_at = 0;
+    unsigned remove_calls = 0;
     uint32_t source_inventory = 101;
     uint64_t quantity = 2;
+    uint32_t mock_bag_child_count = 0;
 };
 
 vise_status_t VISE_CALL invoke(void* ctx, uint64_t hash, vise_native_ctx_v1* call)
 {
     auto& probe = *static_cast<Probe*>(ctx);
+    if (hash == vise::natives::INVENTORY::INVENTORY_GET_INVENTORY_ITEM) {
+        auto* out_rec = reinterpret_cast<uint8_t*>(call->args[2]);
+        std::memset(out_rec, 0, 128u);
+        std::memcpy(out_rec + 0x38u, &probe.mock_bag_child_count, sizeof(probe.mock_bag_child_count));
+        call->return_count = 1u;
+        call->returns[0] = 1u;
+        return VISE_OK;
+    }
+    if (hash == vise::natives::INVENTORY::_REMOVE_INVENTORY_ITEM_BY_GUID) {
+        ++probe.remove_calls;
+        call->return_count = 1u;
+        call->returns[0] = 1u;
+        return VISE_OK;
+    }
     ++probe.calls;
     CHECK(hash == vise::natives::INVENTORY::_INVENTORY_TRANSFER_ITEM);
     CHECK(call->arg_count == 7u);
@@ -128,5 +144,68 @@ int main()
     probe.quantity = 0x100000002ull;
     op.src_qty_before = op.move_quantity = static_cast<int64_t>(probe.quantity);
     CHECK(inv_natives::transfer_item_native(host, op));
+
+    // Verify InvItemRecord128 un-swaps script-packed GUIDs into canonical raw order.
+    {
+        InvItemRecord128 rec{};
+        const Guid16 script_g = swap_script_guid_halves(source);
+        const Guid16 script_p = swap_script_guid_halves(parent);
+        std::memcpy(rec.raw.data() + 0x00u, script_g.bytes.data(), 16u);
+        std::memcpy(rec.raw.data() + 0x14u, script_p.bytes.data(), 16u);
+        CHECK(rec.guid() == source);
+        CHECK(rec.parent_guid() == parent);
+    }
+
+    // Verify ScarlettInventoryEngine::read_ysc_entity_array handles valid & invalid buffers.
+    {
+        alignas(16) uint8_t buf[0x28 + 32]{};
+        const uint32_t cnt = 2u, cap = 2u, esize = 16u;
+        const uint64_t h0_lo = 0x1111u, h0_hi = 0x2222u, h1_lo = 0x3333u, h1_hi = 0x4444u;
+        std::memcpy(buf + 0x08u, &cnt, 4u);
+        std::memcpy(buf + 0x0Cu, &cap, 4u);
+        std::memcpy(buf + 0x10u, &esize, 4u);
+        std::memcpy(buf + 0x28u, &h0_lo, 8u);
+        std::memcpy(buf + 0x30u, &h0_hi, 8u);
+        std::memcpy(buf + 0x38u, &h1_lo, 8u);
+        std::memcpy(buf + 0x40u, &h1_hi, 8u);
+        std::vector<vise::NativeHandle> out;
+        CHECK(ScarlettInventoryEngine::read_ysc_entity_array(
+            reinterpret_cast<uint64_t>(buf), out));
+        CHECK(out.size() == 2u && out[0].lo == h0_lo && out[1].hi == h1_hi);
+        // Bad element size rejected cleanly.
+        const uint32_t bad_esize = 8u;
+        std::memcpy(buf + 0x10u, &bad_esize, 4u);
+        CHECK(!ScarlettInventoryEngine::read_ysc_entity_array(
+            reinterpret_cast<uint64_t>(buf), out));
+    }
+
+    // Native-only fallback bag removal: defers while child_count > 0, then confirms via retry.
+    {
+        probe.calls = 0;
+        probe.reject_at = 0;
+        probe.remove_calls = 0;
+        probe.quantity = 2;
+        probe.source_inventory = vehicle_inv;
+        probe.mock_bag_child_count = 1u;
+
+        src.bag_guid = source;
+        src.owner_inv_id = static_cast<int32_t>(vehicle_inv);
+        src.content_inv_id = static_cast<int32_t>(vehicle_inv);
+        src.carried = false;
+        src.items[0].quantity = 2;
+
+        auto rem_plan = plan_trunk_consolidation(snap.bags);
+        CHECK(rem_plan.valid && rem_plan.bags_to_remove.size() == 1u);
+        auto rem_report = execute_merge_plan(host, engine, snap, rem_plan, cfg);
+        CHECK(!rem_report.ok && rem_report.removals_unconfirmed == 1u);
+        CHECK(rem_report.pending_removals.size() == 1u && probe.remove_calls == 0u);
+
+        // Once the async transaction finishes draining the bag, retry confirms removal.
+        probe.mock_bag_child_count = 0u;
+        uint32_t newly_freed = 0u;
+        confirm_or_retry_removals(host, engine, rem_report.pending_removals, newly_freed);
+        CHECK(newly_freed == 1u && rem_report.pending_removals.empty() && probe.remove_calls == 1u);
+    }
+
     return EXIT_SUCCESS;
 }

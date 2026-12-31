@@ -11,6 +11,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <string>
 #include <vector>
 
@@ -41,6 +42,8 @@ void check(bool cond, const char* expr, int line)
 struct FakeHost {
     vise_tick_fn tick_fn = nullptr;
     void* tick_user = nullptr;
+    vise_key_fn key_fn = nullptr;
+    void* key_user = nullptr;
     struct Sub {
         std::string name;
         vise_event_fn fn = nullptr;
@@ -139,9 +142,12 @@ vise_status_t VISE_CALL fake_emit(void* ctx, vise_str_view_t name, vise_str_view
     return VISE_OK;
 }
 
-vise_status_t VISE_CALL fake_reg_key(void* /*ctx*/, vise_key_fn /*fn*/, void* /*user*/,
+vise_status_t VISE_CALL fake_reg_key(void* ctx, vise_key_fn fn, void* user,
                                      vise_handle_t* out)
 {
+    auto* h = static_cast<FakeHost*>(ctx);
+    h->key_fn = fn;
+    h->key_user = user;
     if (out)
         *out = {10u, 1u};
     return VISE_OK;
@@ -311,6 +317,33 @@ int main(int argc, char** argv)
         return EXIT_FAILURE;
     }
 
+    // Isolate user config & backup mirror so repeated runs are completely stateless.
+    const std::filesystem::path asi_path(argv[1]);
+    const std::filesystem::path test_ini = asi_path.parent_path() / "trunk_bag_combiner.ini";
+    const std::filesystem::path cfg_dir = asi_path.parent_path() / "config";
+    const std::filesystem::path backup_dir =
+        std::filesystem::temp_directory_path() / "trunk_combiner_abi_smoke_backup";
+    SetEnvironmentVariableW(L"GTAVIMODS_CONFIG_BACKUP_DIR", backup_dir.c_str());
+    struct IniCleanup {
+        std::filesystem::path path;
+        std::filesystem::path cfg;
+        std::filesystem::path bak;
+        ~IniCleanup()
+        {
+            SetEnvironmentVariableW(L"GTAVIMODS_CONFIG_BACKUP_DIR", nullptr);
+            std::error_code ec;
+            std::filesystem::remove(path, ec);
+            std::filesystem::remove_all(cfg, ec);
+            std::filesystem::remove_all(bak, ec);
+        }
+    } ini_cleanup{test_ini, cfg_dir, backup_dir};
+    {
+        std::error_code ec;
+        std::filesystem::remove(test_ini, ec);
+        std::filesystem::remove_all(cfg_dir, ec);
+        std::filesystem::remove_all(backup_dir, ec);
+    }
+
     HMODULE mod = LoadLibraryA(argv[1]);
     CHECK(mod != nullptr);
     if (!mod)
@@ -352,7 +385,7 @@ int main(int argc, char** argv)
     CHECK(info.abi_major == 1u);
     CHECK(info.abi_minor == 7u);
     CHECK(fake.tick_fn != nullptr);
-    CHECK(fake.subs.size() == 5u);
+    CHECK(fake.subs.size() == 7u);
 
     // 1. Verify loading-screen guard: while loading is active, ticking must not probe
     //    vehicles, ItemSets, or pools, and bags remain untouched.
@@ -475,15 +508,69 @@ int main(int argc, char** argv)
     }
     CHECK(carried_preview);
     CHECK(fake.bag0_cash == 58000 && fake.bag1_cash == 12000);
+    fake.emitted_events.clear();
     deliver_event(fake, "trunk_combiner:cmd_combine", R"({"dry_run":false})");
     fake.tick_fn(fake.tick_user, 0.016);
     CHECK(fake.bag0_cash == 60000 && fake.bag1_cash == 10000);
+    bool saw_carried_result = false;
+    for (const auto& [name, payload] : fake.emitted_events) {
+        if (name == "trunk_combiner:result" &&
+            payload.find(R"("has_carried":true)") != std::string::npos &&
+            payload.find(R"("carried_cash_moved":2000)") != std::string::npos) {
+            saw_carried_result = true;
+        }
+    }
+    CHECK(saw_carried_result);
+
     fake.bag0_cash = 50000;
     deliver_event(fake, "trunk_combiner:cmd_combine", R"({"dry_run":false})");
     fake.tick_fn(fake.tick_user, 0.016);
     CHECK(fake.bag0_cash == 60000 && fake.bag1_cash == 0);
     CHECK(fake.bag1_exists && fake.delete_calls == 1u);
     CHECK(fake.itemset_created == fake.itemset_destroyed);
+
+    // 5. Verify new IPC config fields (hotkeys, gamepad, HUD anchor/insets, settle_delay 4000),
+    //    reload_config, and ui_disconnect restoring standalone C++ hotkey handling.
+    fake.emitted_events.clear();
+    deliver_event(fake, "trunk_combiner:cmd_set_config",
+                  R"({"settle_delay_ms":4000,"combine_hotkey_name":"F6","gamepad_combine_chord":"LB+RB","hud_anchor":2,"hud_inset_x_pct":12.5,"hud_inset_y_pct":4})");
+    fake.tick_fn(fake.tick_user, 0.016);
+    bool saw_updated_state = false;
+    for (const auto& [name, payload] : fake.emitted_events) {
+        if (name == "trunk_combiner:state" &&
+            payload.find(R"("settle_delay_ms":4000)") != std::string::npos &&
+            payload.find(R"("combine_hotkey_name":"F6")") != std::string::npos &&
+            payload.find(R"("gamepad_combine_chord":"LB+RB")") != std::string::npos &&
+            payload.find(R"("hud_anchor":2)") != std::string::npos &&
+            payload.find(R"("hud_inset_x_pct":12.5)") != std::string::npos) {
+            saw_updated_state = true;
+        }
+    }
+    CHECK(saw_updated_state);
+
+    fake.emitted_events.clear();
+    deliver_event(fake, "trunk_combiner:cmd_reload_config", "{}");
+    fake.tick_fn(fake.tick_user, 0.016);
+    bool saw_reloaded = false;
+    for (const auto& [name, payload] : fake.emitted_events) {
+        if (name == "trunk_combiner:state" &&
+            payload.find(R"("combine_hotkey_name":"F6")") != std::string::npos) {
+            saw_reloaded = true;
+        }
+    }
+    CHECK(saw_reloaded);
+
+    // After Luau disconnects, standalone C++ on_key must respond to F6 (0x75) without Ctrl.
+    CHECK(fake.key_fn != nullptr);
+    deliver_event(fake, "trunk_combiner:ui_disconnect", "{}");
+    fake.bag0_cash = 55000;
+    fake.bag1_cash = 5000;
+    fake.key_fn(fake.key_user, 0x75u, 1, VISE_KEY_MOD_CTRL); // Modifier held -> ignored
+    fake.tick_fn(fake.tick_user, 0.016);
+    CHECK(fake.bag0_cash == 55000 && fake.bag1_cash == 5000);
+    fake.key_fn(fake.key_user, 0x75u, 1, VISE_KEY_MOD_NONE); // Plain F6 -> combines!
+    fake.tick_fn(fake.tick_user, 0.016);
+    CHECK(fake.bag0_cash == 60000 && fake.bag1_cash == 0);
 
     shut_fn(&api);
     FreeLibrary(mod);

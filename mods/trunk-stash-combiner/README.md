@@ -1,77 +1,97 @@
-# Trunk Stash Combiner — Unofficial GTA VI (`1.0.2.1`) QoL Mod for VISE
+# Trunk Stash Combiner
 
-A quality-of-life mod for offline single-player GTA VI with [VISE](https://github.com/letilav0/VISE).
+Quality-of-life VISE mod (`.asi` + companion Luau UI) for offline single-player GTA VI that consolidates stowed vehicle trunk stash bags and lets you top up matching loot categories even when every trunk bag slot is full.
 
-### Top up a full trunk
+## Compatibility
 
-When the vehicle shows **2/2 bags**, you can still fill unused room in the bags already there. Stand near the trunk with a stash bag and press **F9** to preview. **F8** packs what fits from the carried bag and consolidates the stowed bags. Leftovers stay in their original bag. The carried bag is never discarded or counted as a trunk slot. Automatic combining only repacks stowed bags.
+| Requirement | Supported |
+| :--- | :--- |
+| **Game Build** | `1.0.2.1` (`game_scarlett_master.exe`, COFF `0x6AF783D4`) |
+| **VISE** | `0.7.1+` (native plugin + Luau script bridge) |
+| **Optional Integrations** | XInput controllers on Windows (built-in, no extra setup), VISE menu settings & HUD toasts |
+| **Save Safety** | Includes **Dry-Run Preview Mode** (`dry_run = true`) to inspect plans without mutating inventory; stops immediately on a failed transfer and leaves leftovers in their original bag |
 
-**Top Up by Category** is on by default. Each game item category gets a separate weight budget per stash bag. For example, 52 marked bills fill the bills budget. A bag that also holds 18 pieces of 5,000-point jewelry can still take two more of those pieces. Variants in the same category share the budget. This is a custom capacity rule and can exceed the game's normal shared weight limit. The game can still reject a transfer.
+## Features
 
-Turn the option off to restore the shared bag budget and trunk-only behavior. F9 lists detected categories and the carried source in the VISE menu. Only a single identifiable equipped or attached stash is eligible. Unidentified categories, locked loot and loose player inventory are skipped. Cash-only objects transfer to compatible cash-only bags.
+- **Top up a full trunk (`2/2 bags`)**: Stand near the trunk while carrying a stash bag, press **F9** (**LB + D-Pad Up**) to preview, and press **F8** (**LB + D-Pad Down**) to pack matching items into unused room in stowed bags. Leftovers stay in the carried bag; the carried bag is never discarded or counted as a trunk slot.
+- **Top Up by Category (on by default)**: Gives each loot category its own weight budget per stash bag (for example, 52 marked bills fill the bills budget while the same bag can still accept jewelry up to the jewelry budget). Turn off to restore vanilla shared-bag budgets and trunk-only behavior.
+- **Automatic stow consolidation**: Waits briefly after stowing a bag (`settle_delay_ms`) and repacks stowed trunk bags automatically (never pulls from a carried bag automatically).
+- **Configurable hotkeys, controller chords & ultrawide HUD**: Rebind Combine/Inspect keys or XInput chords and pick dock anchors (`right_mid`, `top_right`, `bottom_right`, `top_left`, `bottom_left`) plus `16:9`, `21:9`, and `32:9` HUD presets in the VISE menu.
 
----
+## Installation & How to Run
 
-## Installation
+Back up your save first and close the game before updating.
 
-Back up your save first. Install [VISE](https://github.com/letilav0/VISE/releases) and close the game before updating the mod.
+1. Download `trunk_bag_combiner-1.2.0.zip` (or build it from source).
+2. Import the ZIP in Tequila or extract it into your runner's `packages/` folder so `packages/trunk_bag_combiner/vise.mod.json` exists. Remove any older standalone copy of the plugin or script to avoid duplicates.
+3. Launch the game and open **Trunk Stash Combiner** in the VISE menu (optional: enable **Dry-Run Preview Mode** first to preview without modifying inventory).
+4. Park a vehicle with stash bags in the trunk, stand near the rear, and press **F9** (**LB + D-Pad Up**) to inspect or **F8** (**LB + D-Pad Down**) to combine.
 
-1. Extract the release ZIP into your runner's `packages/` folder. Check for `packages/trunk_bag_combiner/vise.mod.json`.
-2. Remove any duplicate standalone installation before launching. The package includes the native plugin, INI and companion Luau script.
-3. Launch the game. Open **Trunk Stash Combiner** in the VISE menu and use **Dry-Run Preview Mode** to test without editing inventory.
+### What to Expect In-Game
 
-## What to expect
+- The first scan when loading or approaching a trunk is read-only; walking away cancels pending work.
+- **Repack** means items moved without freeing a bag slot. **Check Slots** means removal of an emptied bag is still settling in pending inventory transactions — verify the trunk before counting on that slot.
+- Unidentified categories, locked loot, and loose player inventory are skipped; cash-only objects only transfer to compatible cash-only bags.
 
-- The first scan after loading or approaching a trunk is read-only. Auto-combine waits for a change to the same trunk. Walking away cancels pending work.
-- **Repack** means items can move without freeing a slot. **Check Slots** means the mod could not confirm an empty bag was removed. Check the trunk before counting on that slot.
-- A failed transfer stops the pass and skips cleanup. Earlier transfers may already have completed. Inspect again before retrying.
+## Configuration (`config/trunk_bag_combiner/trunk_bag_combiner.ini`)
 
----
-
-## Using the Live Trunk Inspector & Hash Overrides
-
-Because VISE's public repository does not ship Rockstar's proprietary RPF item-database XMLs, **Trunk Stash Combiner** detects stowed stash bags dynamically by container structure and `ITEMDATABASE` slot metadata.
-
-If a particular robbery bag variant isn't auto-detected on your build, or if you want to lock combining strictly to specific hashes:
-
-1. Park your car with 2+ stash bags in the trunk and stand near the rear.
-2. Press **`F9`** (or click **Inspect Trunk** in the VISE menu -> **Trunk Stash Combiner**).
-3. Open `vise.log` to see the exact 32-bit JOAAT `item_hash` / `slot_hash` and 64-bit MM3-64 `model_hash` printed for each bag.
-4. *(Optional)* Add those hashes under `[hashes]` in `trunk_bag_combiner.ini`:
-   ```ini
-   [hashes]
-   bag_item_hashes = 0x1234ABCD
-   bag_slot_hashes = 0x5678EF01
-   ```
-   You can also enable **Dry-Run Preview Mode** first to confirm the exact merge plan before live edits.
-
----
-
-## Configuration (`trunk_bag_combiner.ini`)
+Live user settings are stored outside the package folder at `<runner_root>/config/trunk_bag_combiner/trunk_bag_combiner.ini` (and mirrored to `%LOCALAPPDATA%\GtaVIMods\trunk_bag_combiner\`) so updates/reinstalls never wipe your hotkeys or `[hashes]` overrides; legacy `trunk_bag_combiner.ini` files migrate automatically on first launch.
 
 | Key | Default | Description |
 | :--- | :--- | :--- |
-| `auto_combine` | `true` | Automatically consolidate bags shortly after stowing into a trunk |
-| `remove_empty_bags` | `true` | Delete donor bags drained to 0 to free up vehicle trunk slots |
-| `dry_run` | `false` | Simulate and show toast/log preview without mutating inventory |
+| `auto_combine` | `true` | Automatically consolidate stowed trunk bags after stowing |
+| `remove_empty_bags` | `true` | Remove donor bags drained to 0 to free trunk bag slots |
+| `dry_run` | `false` | Preview merge plans in HUD/log without mutating inventory |
 | `notify_hud` | `true` | Show HUD toast notifications after combining |
-| `auto_detect_bags` | `true` | Dynamically detect trunk bag containers & attached carriables |
-| `category_top_up` | `true` | Separate category budgets and manual F8 top-ups from a carried bag |
-| `stash_bag_capacity_points` | `100000` | Weight budget per category or per bag in shared mode. At this default, 98,800 points counts as full |
-| `merge_across_bag_variants` | `true` | Allow merging between different bag `item_hash` variants |
-| `enable_commit_hook` | `false` | Optional opt-in hook on `1.0.2.1` `CInventoryTransaction::Commit` (`0x00DAABA0`) via ABI 1.6 |
-| `settle_delay_ms` | `550` | Wait time after stow before consolidating (`150..5000` ms) |
-| `max_vehicle_distance_m` | `7.5` | Max radius around player to locate the trunk vehicle |
-| `vanilla_loot_cash_bag_max` | `60000` | Vanilla max cash per bag for `GlobalECS_G22` loot-cash objects (clamped `<= 280000` to stay below the ~$300k fence cap) |
+| `auto_detect_bags` | `true` | Dynamically detect trunk bags and carried stash (`false` restricts strictly to `[hashes]`) |
+| `category_top_up` | `true` | Separate per-category budgets and manual top-ups from a carried bag |
+| `stash_bag_capacity_points` | `100000` | Weight budget per category (or per bag in shared mode; 98,800 counts as full) |
+| `merge_across_bag_variants` | `true` | Allow merging across different bag `item_hash` variants |
+| `enable_commit_hook` | `false` | Optional opt-in hook on `1.0.2.1` `CInventoryTransaction::Commit` (`0x00DAABA0`) |
+| `verbose_log` | `false` | Log no-op combine passes to `vise.log` |
+| `settle_delay_ms` | `550` | Delay after stow before auto-combining (`150..5000` ms) |
+| `max_vehicle_distance_m` | `7.5` | Max search radius to locate the trunk vehicle (`2.0..25.0` m) |
+| `vanilla_loot_cash_bag_max` | `60000` | Vanilla max cash per `GlobalECS_G22` loot-cash bag (clamped `<= 280000`) |
+| `combine_hotkey_vk` | `0x77` (`F8`) | Combine key name or Win32 VK hex (`None` / `0` disables) |
+| `inspect_hotkey_vk` | `0x78` (`F9`) | Inspect key name or Win32 VK hex (`None` / `0` disables) |
+| `gamepad_enabled` | `true` | Enable XInput controller chord triggers |
+| `gamepad_combine_buttons` | `LB+DPAD_DOWN` | Controller chord for manual combine (`None` disables) |
+| `gamepad_inspect_buttons` | `LB+DPAD_UP` | Controller chord for inspect (`None` disables) |
+| `hud_anchor` | `right_mid` | Toast dock: `right_mid`, `top_right`, `bottom_right`, `top_left`, `bottom_left` |
+| `hud_inset_x_pct` / `hud_inset_y_pct` | `0` / `0` | Horizontal (`0..30%`) and vertical (`0..25%`) HUD insets for ultrawide displays |
 
----
+## Examples: Custom Bag Hashes & Category Labels
 
-## Development
+If a robbery bag variant is not auto-detected or you want friendly names for additional categories, press **F9** near the trunk, read the 32-bit JOAAT hashes logged in `vise.log`, add them to `trunk_bag_combiner.ini`, and click **Reload INI** in the VISE menu:
 
-From the repository root, build and run CTest using the root README. The packaging target reads the version from `package/vise.mod.json`. The Luau tests live under `package/tests/` and run separately with VISE's mod test runner.
+```ini
+[hashes]
+bag_item_hashes = 0x1234ABCD
+bag_slot_hashes = 0x5678EF01
 
-The native tests exercise the planner, inventory call layout and a simulated VISE host. Live game behavior still needs a separate test.
+[categories]
+0xCF6CFB06 = Jewelry
+0xF7F74450 = Narcotics
+```
 
-## Credits
+## Troubleshooting & Diagnostics
 
-Built with [VISE](https://github.com/letilav0/VISE) by letilav0. Both the mod and VISE are MIT licensed. The release includes both notices.
+- Press **F9** (or **LB + D-Pad Up**) near a trunk to list detected categories, fill percentages, remaining weight points, locked reasons, and exact JOAAT / MM3-64 hashes in `vise.log`.
+- Enable `dry_run = true` and `verbose_log = true` when testing new `[hashes]` overrides.
+
+## Build from Source
+
+From an x64 Visual Studio Developer shell at the repository root:
+
+```powershell
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=cl
+cmake --build build --target trunk_bag_combiner combiner_core_tests inventory_transfer_tests plugin_abi_smoke_tests
+ctest --test-dir build -R "combiner|inventory_transfer|plugin_abi_smoke" --output-on-failure
+cmake --build build --target package_trunk_bag_combiner
+```
+
+The release ZIP is written to `build/dist/trunk_bag_combiner-1.2.0.zip`. Companion Luau tests live in `package/tests/` and run separately with VISE's Luau test runner.
+
+## License & Credits
+
+MIT licensed ([LICENSE](../../LICENSE)). Built with [VISE](https://github.com/letilav0/VISE) ([VISE license](../../third_party/vise/LICENSE)).

@@ -303,19 +303,17 @@ void scan_vehicle_inventory_from_direct_tree(vise::Host host,
         if (is_excluded_item_or_slot(node.item_hash, node.slot_hash, cfg))
             continue;
 
-        const bool explicit_hit =
-            node.is_stash_bag_category() ||
+        const bool user_whitelisted =
             contains_u32(cfg.bag_item_hashes, node.item_hash) ||
             contains_u32(cfg.bag_slot_hashes, node.slot_hash);
-        const bool has_explicit_filter =
-            !cfg.bag_item_hashes.empty() || !cfg.bag_slot_hashes.empty();
-        if (has_explicit_filter && !cfg.auto_detect_bags && !explicit_hit)
-            continue;
-        if (!cfg.auto_detect_bags && !explicit_hit)
+        const bool explicit_hit =
+            user_whitelisted || (cfg.auto_detect_bags && node.is_stash_bag_category());
+        if (!cfg.auto_detect_bags && !user_whitelisted)
             continue;
 
         std::vector<LootStack> direct_loot;
         bool has_nested_containers = false;
+        uint32_t excluded_children = 0u;
         uint32_t loot_slot_hash = 0u;
         for (std::size_t c = 0u; c < tree_n; ++c) {
             const auto& child = snap.raw_vehicle_tree[c];
@@ -327,8 +325,10 @@ void scan_vehicle_inventory_from_direct_tree(vise::Host host,
             }
             if (child.item_hash == 0u || child.quantity <= 0)
                 continue;
-            if (is_excluded_item_or_slot(child.item_hash, child.slot_hash, cfg))
+            if (is_excluded_item_or_slot(child.item_hash, child.slot_hash, cfg)) {
+                ++excluded_children;
                 continue;
+            }
 
             if (loot_slot_hash == 0u && child.slot_hash != 0u)
                 loot_slot_hash = child.slot_hash;
@@ -356,6 +356,12 @@ void scan_vehicle_inventory_from_direct_tree(vise::Host host,
         apply_node_slot_capacity(host, node, loot_slot_hash, cfg, bag);
         // Do not delete a donor or infer free capacity from an incomplete scan.
         bag.locked_or_equipped = node.is_equipped() || direct_loot.size() != node.child_count;
+        if (node.is_equipped())
+            bag.lock_reason = "equipped";
+        else if (excluded_children > 0u)
+            bag.lock_reason = "excluded_child";
+        else if (direct_loot.size() != node.child_count)
+            bag.lock_reason = "incomplete_scan";
         bag.items = std::move(direct_loot);
         snap.bags.push_back(std::move(bag));
     }
@@ -678,6 +684,7 @@ void inspect_candidate_object(vise::Host host,
         if (engine.has_tree_reader() && engine.read_inventory_tree(obj_inv_id, obj_tree)) {
             const RawInventoryNode* bag_root_node = nullptr;
             uint32_t obj_loot_slot = 0u;
+            uint32_t excluded_children = 0u;
             for (const auto& n : obj_tree) {
                 if (collect_diagnostics && snap.diagnostic_lines.size() < 96u) {
                     char dline[220]{};
@@ -694,8 +701,10 @@ void inspect_candidate_object(vise::Host host,
                 }
                 if (n.depth == 0u || n.child_count > 0u || n.item_hash == 0u || n.quantity <= 0)
                     continue;
-                if (is_excluded_item_or_slot(n.item_hash, n.slot_hash, cfg))
+                if (is_excluded_item_or_slot(n.item_hash, n.slot_hash, cfg)) {
+                    ++excluded_children;
                     continue;
+                }
 
                 if (!n.parent_guid.is_zero())
                     bag.bag_guid = n.parent_guid;
@@ -727,10 +736,19 @@ void inspect_candidate_object(vise::Host host,
                 st.locked_or_equipped = n.is_equipped();
                 bag.items.push_back(st);
             }
-            if (bag_root_node)
+            if (bag_root_node) {
                 apply_node_slot_capacity(host, *bag_root_node, obj_loot_slot, cfg, bag);
-            else if (obj_loot_slot == Scarlett1021Rvas::kStashBagLootSlotHash)
+                if (bag_root_node->is_equipped()) {
+                    bag.locked_or_equipped = true;
+                    bag.lock_reason = "equipped";
+                } else if (bag.bag_guid == bag_root_node->guid &&
+                           bag.items.size() != bag_root_node->child_count) {
+                    bag.locked_or_equipped = true;
+                    bag.lock_reason = (excluded_children > 0u) ? "excluded_child" : "incomplete_scan";
+                }
+            } else if (obj_loot_slot == Scarlett1021Rvas::kStashBagLootSlotHash) {
                 apply_vanilla_stash_bag_capacity(cfg, bag);
+            }
         } else {
             const bool is_stash_cat =
                 item_h32 != 0u &&
@@ -858,7 +876,8 @@ void append_carriables(vise::Host host, vise::NativeHandle parent,
 // Resolve only a stash attached to the local player or an equipped stash container.
 // Never treat loose pocket items, inactive stash bags or other peds as donors.
 void scan_carried_stash(vise::Host host, ScarlettInventoryEngine& engine,
-                        VehicleTrunkSnapshot& snap, const Config& cfg)
+                        VehicleTrunkSnapshot& snap, const Config& cfg,
+                        bool collect_diagnostics)
 {
     if (snap.bags.empty() || !cfg.category_top_up || is_player_in_any_vehicle(host))
         return;
@@ -873,6 +892,18 @@ void scan_carried_stash(vise::Host host, ScarlettInventoryEngine& engine,
     std::set<std::pair<uint64_t, uint64_t>> seen;
     std::set<uint32_t> attached_hashes;
     std::vector<TrunkBag> candidates;
+    auto push_unique_candidate = [&](TrunkBag&& candidate) {
+        for (const auto& existing : candidates) {
+            const bool same_guid = !candidate.bag_guid.is_zero() && existing.bag_guid == candidate.bag_guid &&
+                                   existing.content_inv_id == candidate.content_inv_id;
+            const bool same_ent = candidate.entity_lo != 0u && existing.entity_lo == candidate.entity_lo &&
+                                  existing.entity_hi == candidate.entity_hi;
+            if (same_guid || same_ent)
+                return;
+        }
+        candidates.push_back(std::move(candidate));
+    };
+
     for (const auto& obj : attached) {
         if (!obj.valid() || obj == ped || obj == snap.vehicle || !seen.emplace(obj.lo, obj.hi).second ||
             !entity_exists(host, obj))
@@ -896,13 +927,19 @@ void scan_carried_stash(vise::Host host, ScarlettInventoryEngine& engine,
                     }))
                     continue;
             }
-            candidates.push_back(std::move(bag));
+            push_unique_candidate(std::move(bag));
         }
     }
 
     std::vector<RawInventoryNode> nodes;
     if (engine.read_inventory_tree(player_id, nodes, 512u, 6u, true)) {
+        if (collect_diagnostics && nodes.size() >= 512u) {
+            snap.diagnostic_lines.emplace_back(
+                "  [CarriedScan] Warning: player inventory tree reached 512-node cap");
+        }
         std::vector<bool> under_trunk(nodes.size(), false);
+        std::vector<TrunkBag> equipped_candidates;
+        std::vector<TrunkBag> attached_hash_candidates;
         for (std::size_t i = 0; i < nodes.size(); ++i) {
             const auto& node = nodes[i];
             const auto parent = static_cast<std::size_t>(node.parent_node_index);
@@ -927,16 +964,27 @@ void scan_carried_stash(vise::Host host, ScarlettInventoryEngine& engine,
                     continue;
                 bag.items.push_back(read_loot_stack(host, node, child, cfg));
             }
-            if (!bag.items.empty())
-                candidates.push_back(std::move(bag));
+            if (!bag.items.empty()) {
+                if (node.is_equipped())
+                    equipped_candidates.push_back(std::move(bag));
+                else
+                    attached_hash_candidates.push_back(std::move(bag));
+            }
         }
+        // Prefer explicitly equipped stash bags so an unequipped spare of the same
+        // item_hash in the player's inventory never creates false ambiguity.
+        auto& chosen = !equipped_candidates.empty() ? equipped_candidates : attached_hash_candidates;
+        for (auto& bag : chosen)
+            push_unique_candidate(std::move(bag));
     }
 
     // Ambiguous identity or a duplicate trunk record is never a safe source.
     if (candidates.size() != 1u) {
-        snap.diagnostic_lines.emplace_back("  Carried stash candidates: " +
-            std::to_string(candidates.size()) + " (skipped), attached entities: " +
-            std::to_string(seen.size()));
+        if (collect_diagnostics) {
+            snap.diagnostic_lines.emplace_back("  Carried stash candidates: " +
+                std::to_string(candidates.size()) + " (skipped), attached entities: " +
+                std::to_string(seen.size()));
+        }
         return;
     }
     auto& bag = candidates.front();
@@ -1052,10 +1100,19 @@ bool execute_single_item_transfer(vise::Host host,
     if (op.move_quantity <= 0)
         return false;
 
-    // Path 1 (Preferred): Verified 1.0.2.1 CInventory transaction pipeline.
-    // Routes both stack top-ups and new stacks through GTA VI's native validator,
-    // HUD refresh callbacks, and save-state listeners, preventing any cap bypass.
+    // Cross-inventory transfers should always execute atomically in one native call
+    // so the destination is never credited without debiting the donor.
+    if (op.src_inv_id != op.dst_inv_id)
+        return inv_natives::transfer_item_native(host, op);
+
+    // Path 1 (Preferred for same-inventory): Atomic 1.0.2.1 single-TX add+remove.
     if (engine.has_tx_pipeline() && !op.dst_parent_guid.is_zero()) {
+        if (engine.submit_transfer_same_inv_tx(op.dst_inv_id, op.item_hash, op.src_item_guid,
+                                               op.dst_parent_guid, op.slot_hash,
+                                               op.move_quantity)) {
+            return true;
+        }
+        // Fallback to split add+remove TX if the game requires separate commits.
         if (engine.submit_add_item_tx(op.dst_inv_id, op.item_hash, op.move_quantity,
                                       op.dst_parent_guid, op.slot_hash)) {
             bool donor_ok = engine.submit_remove_item_tx(op.src_inv_id, op.item_hash,
@@ -1067,11 +1124,19 @@ bool execute_single_item_transfer(vise::Host host,
                                                             op.src_qty_after);
             if (donor_ok)
                 return true;
-            // Roll back destination if donor removal unexpectedly failed.
+            // Roll back destination if possible and stop immediately — never fall
+            // through to transfer_item_native after a committed destination add.
+            bool rolled_back = false;
             if (!op.creates_new_stack && !op.dst_item_guid.is_zero()) {
-                (void)engine.submit_remove_item_tx(op.dst_inv_id, op.item_hash,
-                                                   op.dst_item_guid, op.move_quantity);
+                rolled_back = engine.submit_remove_item_tx(op.dst_inv_id, op.item_hash,
+                                                           op.dst_item_guid, op.move_quantity);
             }
+            if (!rolled_back && host) {
+                host.log(VISE_LOG_WARN,
+                         "trunk_bag_combiner: donor removal failed after destination add TX; "
+                         "aborting pass without retry to prevent duplication");
+            }
+            return false;
         }
     }
 
@@ -1092,13 +1157,90 @@ bool execute_single_item_transfer(vise::Host host,
             if (donor_ok)
                 return true;
 
-            // Roll back destination stack to preserve strict conservation!
+            // Roll back destination stack and abort without falling through to native transfer.
             (void)engine.set_stack_quantity_direct(op.dst_inv_id, op.dst_item_guid, op.dst_qty_before);
+            return false;
         }
     }
 
     // Path 3: Script native transfer fallback.
     return inv_natives::transfer_item_native(host, op);
+}
+
+bool try_remove_empty_bag(vise::Host host,
+                          ScarlettInventoryEngine& engine,
+                          const BagRemovalOp& rem,
+                          bool& out_still_pending) noexcept
+{
+    out_still_pending = false;
+
+    if (rem.storage_kind == BagStorageKind::AttachedObjectLootCash) {
+        vise::NativeHandle ent{rem.entity_lo, rem.entity_hi};
+        return inv_natives::delete_carriable_entity(host, ent);
+    }
+
+    // Confirm the inventory container has zero children before deleting it.
+    if (engine.has_tree_reader()) {
+        std::vector<RawInventoryNode> live;
+        if (!engine.read_inventory_subtree_by_guid(rem.owner_inv_id, rem.bag_guid, live, 1u, 0u)) {
+            out_still_pending = true;
+            return false;
+        }
+        if (!live.empty() && live.front().child_count != 0u) {
+            out_still_pending = true;
+            return false;
+        }
+        if (live.empty()) {
+            if (rem.storage_kind == BagStorageKind::VehicleInventoryContainer)
+                return true;
+            vise::NativeHandle ent{rem.entity_lo, rem.entity_hi};
+            if (!entity_exists(host, ent))
+                return true;
+            return inv_natives::delete_carriable_entity(host, ent);
+        }
+    } else {
+        // Native-only fallback: verify emptiness via INVENTORY_GET_INVENTORY_ITEM.
+        InvItemRecord128 rec{};
+        if (inv_natives::get_inventory_item(host, rem.owner_inv_id, rem.bag_guid, rec)) {
+            if (rec.child_count() != 0u) {
+                out_still_pending = true;
+                return false;
+            }
+        } else if (rem.storage_kind == BagStorageKind::AttachedObjectInventory) {
+            vise::NativeHandle ent{rem.entity_lo, rem.entity_hi};
+            if (!entity_exists(host, ent))
+                return true;
+            return inv_natives::delete_carriable_entity(host, ent);
+        } else {
+            return false;
+        }
+    }
+
+    if (rem.storage_kind == BagStorageKind::VehicleInventoryContainer) {
+        bool removed = false;
+        if (engine.has_tx_pipeline() && rem.bag_item_hash != 0u) {
+            removed = engine.submit_remove_item_tx(rem.owner_inv_id, rem.bag_item_hash,
+                                                   rem.bag_guid, 1);
+        }
+        if (!removed)
+            removed = inv_natives::remove_item_by_guid(host, rem.owner_inv_id, rem.bag_guid);
+        // A transaction ID only confirms submission. Re-check live tree; if the
+        // container is still present right now, mark pending so a later tick can confirm.
+        if (engine.has_tree_reader()) {
+            std::vector<RawInventoryNode> check_nodes;
+            if (engine.read_inventory_subtree_by_guid(rem.owner_inv_id, rem.bag_guid,
+                                                      check_nodes, 1u, 0u) &&
+                check_nodes.empty()) {
+                return true;
+            }
+            out_still_pending = true;
+            return false;
+        }
+        return removed;
+    }
+
+    vise::NativeHandle ent{rem.entity_lo, rem.entity_hi};
+    return inv_natives::delete_carriable_entity(host, ent);
 }
 
 bool execute_single_cash_transfer(vise::Host host, const CashTransferOp& op) noexcept
@@ -1268,8 +1410,29 @@ VehicleTrunkSnapshot scan_vehicle_trunk(vise::Host host,
 
     snap.fingerprint = compute_trunk_fingerprint(snap.bags);
     if (include_carried)
-        scan_carried_stash(host, engine, snap, cfg);
+        scan_carried_stash(host, engine, snap, cfg, collect_diagnostics);
     return snap;
+}
+
+void confirm_or_retry_removals(vise::Host host,
+                               ScarlettInventoryEngine& engine,
+                               std::vector<BagRemovalOp>& pending,
+                               uint32_t& out_newly_freed) noexcept
+{
+    out_newly_freed = 0u;
+    std::vector<BagRemovalOp> remaining;
+    for (const auto& rem : pending) {
+        bool still_pending = false;
+        if (try_remove_empty_bag(host, engine, rem, still_pending)) {
+            ++out_newly_freed;
+        } else if (still_pending) {
+            try {
+                remaining.push_back(rem);
+            } catch (...) {
+            }
+        }
+    }
+    pending = std::move(remaining);
 }
 
 ExecutionReport execute_merge_plan(vise::Host host,
@@ -1283,6 +1446,8 @@ ExecutionReport execute_merge_plan(vise::Host host,
     report.vehicle_inv_id = snap.vehicle_inv_id;
     report.bags_before = plan.bags_before;
     report.bags_after = plan.bags_before;
+    report.has_carried = std::any_of(snap.bags.begin(), snap.bags.end(),
+                                     [](const TrunkBag& b) { return b.carried; });
 
     if (!plan.valid) {
         report.ok = false;
@@ -1304,6 +1469,7 @@ ExecutionReport execute_merge_plan(vise::Host host,
         report.units_moved = plan.total_units_moved;
         report.carried_units_moved = plan.carried_units_moved;
         report.cash_moved = plan.total_cash_moved;
+        report.carried_cash_moved = plan.carried_cash_moved;
         char buf[160]{};
         std::snprintf(buf, sizeof(buf),
                       "[DRY RUN] Would combine %u -> %u bags (%u slot(s) freed, %lld items, $%lld)",
@@ -1347,58 +1513,33 @@ ExecutionReport execute_merge_plan(vise::Host host,
         if (report.transfers_failed != 0u)
             break;
         if (execute_single_cash_transfer(host, op)) {
+            const bool from_carried = op.src_bag_index < snap.bags.size() &&
+                                      snap.bags[op.src_bag_index].carried;
+            if (from_carried)
+                report.carried_cash_moved += op.move_cash;
             ++report.transfers_applied;
             report.cash_moved += op.move_cash;
         } else {
             ++report.transfers_failed;
+            char error[160]{};
+            std::snprintf(error, sizeof(error),
+                          "trunk_bag_combiner: cash transfer stopped at bag #%u -> #%u amount=$%lld",
+                          op.src_bag_index, op.dst_bag_index, static_cast<long long>(op.move_cash));
+            host.log(VISE_LOG_WARN, error);
         }
     }
 
     // Only delete emptied donor bags when every transfer succeeded cleanly.
     if (cfg.remove_empty_bags && report.transfers_failed == 0u) {
         for (const auto& rem : plan.bags_to_remove) {
-            bool removed = false;
-            // Transactions can still be pending. Never delete an inventory
-            // container unless the live tree confirms it no longer has children.
-            if (rem.storage_kind != BagStorageKind::AttachedObjectLootCash) {
-                std::vector<RawInventoryNode> live;
-                if (!engine.read_inventory_subtree_by_guid(rem.owner_inv_id, rem.bag_guid,
-                                                           live, 1u, 0u) ||
-                    (!live.empty() && live.front().child_count != 0u)) {
-                    ++report.removals_unconfirmed;
-                    continue;
-                }
-                if (live.empty()) {
-                    if (rem.storage_kind == BagStorageKind::VehicleInventoryContainer)
-                        ++report.bags_freed;
-                    else
-                        ++report.removals_unconfirmed;
-                    continue;
-                }
-            }
-            if (rem.storage_kind == BagStorageKind::VehicleInventoryContainer) {
-                if (engine.has_tx_pipeline() && rem.bag_item_hash != 0u) {
-                    removed = engine.submit_remove_item_tx(rem.owner_inv_id, rem.bag_item_hash,
-                                                           rem.bag_guid, 1);
-                }
-                if (!removed)
-                    removed = inv_natives::remove_item_by_guid(host, rem.owner_inv_id, rem.bag_guid);
-                // A transaction ID only confirms submission. The game can also clean up
-                // the bag itself, so verify absence regardless of the submission result.
-                if (engine.has_tree_reader()) {
-                    std::vector<RawInventoryNode> check_nodes;
-                    removed = engine.read_inventory_subtree_by_guid(rem.owner_inv_id, rem.bag_guid,
-                                                                    check_nodes, 1u, 0u) &&
-                              check_nodes.empty();
-                }
-            } else {
-                vise::NativeHandle ent{rem.entity_lo, rem.entity_hi};
-                removed = inv_natives::delete_carriable_entity(host, ent);
-            }
-            if (removed)
+            bool still_pending = false;
+            if (try_remove_empty_bag(host, engine, rem, still_pending)) {
                 ++report.bags_freed;
-            else
+            } else {
                 ++report.removals_unconfirmed;
+                if (still_pending)
+                    report.pending_removals.push_back(rem);
+            }
         }
     }
 
@@ -1439,7 +1580,9 @@ ExecutionReport execute_merge_plan(vise::Host host,
     return report;
 }
 
-std::string format_inspect_report(const VehicleTrunkSnapshot& snap, const MergePlan& preview)
+std::string format_inspect_report(const VehicleTrunkSnapshot& snap,
+                                  const MergePlan& preview,
+                                  const Config& cfg)
 {
     std::ostringstream ss;
     if (!snap.vehicle_valid) {
@@ -1500,10 +1643,10 @@ std::string format_inspect_report(const VehicleTrunkSnapshot& snap, const MergeP
         ss << dline << "\n";
 
     for (const auto& bag : snap.bags) {
-        char line[280]{};
+        char line[320]{};
         std::snprintf(line, sizeof(line),
                       "  Bag #%u [%s] item=0x%08X slot=0x%08X inv=0x%08X stacks=%zu/%u "
-                      "units=%lld pts=%lld/%lld cash=$%lld fill=%d%%",
+                      "units=%lld pts=%lld/%lld cash=$%lld fill=%d%%%s%s%s",
                       bag.bag_index, bag.carried ? "carried" : storage_kind_name(bag.storage_kind),
                       bag.bag_item_hash, bag.bag_slot_hash,
                       static_cast<unsigned>(bag.content_inv_id),
@@ -1512,10 +1655,59 @@ std::string format_inspect_report(const VehicleTrunkSnapshot& snap, const MergeP
                       static_cast<long long>(bag.effective_weighted_units()),
                       static_cast<long long>(bag.max_total_units),
                       static_cast<long long>(bag.loot_cash),
-                      static_cast<int>(bag.fill_ratio() * 100.0 + 0.5));
+                      static_cast<int>(bag.fill_ratio() * 100.0 + 0.5),
+                      bag.locked_or_equipped ? " [LOCKED" : "",
+                      (bag.locked_or_equipped && !bag.lock_reason.empty())
+                          ? (": " + bag.lock_reason).c_str()
+                          : "",
+                      bag.locked_or_equipped ? "]" : "");
         ss << line << "\n";
-        if (bag.per_category)
+        if (bag.per_category) {
             ss << "    Capacity is per category. Aggregate fill is for sorting only.\n";
+            std::set<uint32_t> seen_cats;
+            for (const auto& st : bag.items) {
+                if (!seen_cats.insert(st.category_hash).second)
+                    continue;
+                uint32_t rep_tag = st.size_tag_hash;
+                int64_t cat_units = 0;
+                for (const auto& s2 : bag.items) {
+                    if (s2.category_hash != st.category_hash)
+                        continue;
+                    cat_units += s2.quantity;
+                    if (s2.size_tag_hash == 0x3F31C960u || s2.size_tag_hash == 0x341B1FCCu)
+                        rep_tag = s2.size_tag_hash;
+                    else if (rep_tag == 0u && s2.size_tag_hash != 0u)
+                        rep_tag = s2.size_tag_hash;
+                }
+                const std::string label = resolve_category_label(st.category_hash, rep_tag, cfg);
+                const int64_t used = bag.category_weight(st.category_hash);
+                const int64_t rem = bag.remaining_category_weight(st.category_hash);
+                const bool full = bag.is_category_full(st.category_hash);
+                char cline[220]{};
+                if (st.category_hash == 0u) {
+                    std::snprintf(cline, sizeof(cline),
+                                  "    * %s: %lld item(s), %lld pts (skipped by category mode)",
+                                  label.c_str(), static_cast<long long>(cat_units),
+                                  static_cast<long long>(used));
+                } else if (full) {
+                    std::snprintf(cline, sizeof(cline),
+                                  "    * %s (0x%08X): %lld/%lld pts (FULL, %lld item(s))",
+                                  label.c_str(), st.category_hash,
+                                  static_cast<long long>(used),
+                                  static_cast<long long>(bag.max_total_units),
+                                  static_cast<long long>(cat_units));
+                } else {
+                    std::snprintf(cline, sizeof(cline),
+                                  "    * %s (0x%08X): %lld/%lld pts (%lld pts free, %lld item(s))",
+                                  label.c_str(), st.category_hash,
+                                  static_cast<long long>(used),
+                                  static_cast<long long>(bag.max_total_units),
+                                  static_cast<long long>(rem == INT64_MAX ? 0 : rem),
+                                  static_cast<long long>(cat_units));
+                }
+                ss << cline << "\n";
+            }
+        }
         for (const auto& st : bag.items) {
             char sline[200]{};
             std::snprintf(sline, sizeof(sline),

@@ -517,16 +517,17 @@ void seh_read_inventory_tree(TreeReadCall* c) noexcept
 #endif
 }
 
-struct AllInvScanCall {
+struct ObjectInvScanCall {
     void* const* inv_mgr = nullptr;
     void* (*inv_by_id)(void*, uint32_t) = nullptr;
     int32_t* out_ids = nullptr;
+    uint32_t max_probe = 0u;
     uint32_t max_results = 0u;
     uint32_t count = 0u;
     bool faulted = false;
 };
 
-void add_unique_inv_id(AllInvScanCall* c, uint32_t id) noexcept
+void add_unique_obj_inv_id(ObjectInvScanCall* c, uint32_t id) noexcept
 {
     if (id == 0u || id == 0xFFFFFFFFu)
         return;
@@ -539,7 +540,7 @@ void add_unique_inv_id(AllInvScanCall* c, uint32_t id) noexcept
         c->out_ids[c->count++] = sid;
 }
 
-void seh_find_all_active_invs(AllInvScanCall* c) noexcept
+void seh_find_active_object_invs(ObjectInvScanCall* c) noexcept
 {
 #if TRUNK_COMBINER_HAS_SEH
     __try {
@@ -550,10 +551,12 @@ void seh_find_all_active_invs(AllInvScanCall* c) noexcept
         if (!valid_aligned_ptr(mgr))
             return;
 
+        constexpr uint32_t kObjectInvDomainMask = 0xFF000000u;
+        constexpr uint32_t kObjectInvPrefix     = 0xA3000000u;
+
         // Verified 1.0.2.1 CInventoryManager::GetById (0x00B44D50) Swiss table walk:
-        //   +0x77C8 u32 group_count, +0x77D0 uintptr_t groups_ptr, stride 0x110.
-        //   Each group: 16 ctrl bytes (+0x00..+0x0F), 16 entries (+0x10 + j*0x10:
-        //     +0x00 u32 inv_id, +0x08 CInventory* inv_ptr).
+        // finds all active 0xA3xxxxxx world-object inventories in O(groups) regardless of
+        // how high sequential IDs have climbed over a long session.
         uint32_t group_count = 0u;
         uintptr_t groups_ptr = 0u;
         std::memcpy(&group_count, mgr + Scarlett1021Rvas::kInvMgrGroupsCountOff, sizeof(group_count));
@@ -573,59 +576,23 @@ void seh_find_all_active_invs(AllInvScanCall* c) noexcept
                     const void* inv_ptr = nullptr;
                     std::memcpy(&inv_id, entry + 0x00u, sizeof(inv_id));
                     std::memcpy(&inv_ptr, entry + 0x08u, sizeof(inv_ptr));
-                    if (inv_id != 0u && inv_id != 0xFFFFFFFFu && valid_aligned_ptr(inv_ptr))
-                        add_unique_inv_id(c, inv_id);
+                    if ((inv_id & kObjectInvDomainMask) == kObjectInvPrefix &&
+                        valid_aligned_ptr(inv_ptr)) {
+                        add_unique_obj_inv_id(c, inv_id);
+                    }
                 }
             }
-            if (c->count > 0u)
-                return;
+            return;
         }
 
-        // Fallback if Swiss table pointers weren't populated yet.
+        // Fallback if Swiss table pointers aren't populated yet.
         if (!c->inv_by_id)
             return;
-        constexpr uint32_t kDomains[] = {0xC0000000u, 0xD0000000u, 0xB0000000u, 0xA3000000u, 0xA2000000u};
-        for (const uint32_t domain : kDomains) {
-            for (uint32_t lo = 1u; lo < 512u && c->count < c->max_results; ++lo) {
-                const uint32_t cand = domain | lo;
-                if (valid_aligned_ptr(c->inv_by_id(const_cast<uint8_t*>(mgr), cand)))
-                    add_unique_inv_id(c, cand);
-            }
-        }
-#if TRUNK_COMBINER_HAS_SEH
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
-        c->faulted = true;
-    }
-#endif
-}
-
-struct ObjectInvScanCall {
-    void* const* inv_mgr = nullptr;
-    void* (*inv_by_id)(void*, uint32_t) = nullptr;
-    int32_t* out_ids = nullptr;
-    uint32_t max_probe = 0u;
-    uint32_t max_results = 0u;
-    uint32_t count = 0u;
-    bool faulted = false;
-};
-
-void seh_find_active_object_invs(ObjectInvScanCall* c) noexcept
-{
-#if TRUNK_COMBINER_HAS_SEH
-    __try {
-#endif
-        if (!c->inv_mgr || !c->inv_by_id || !c->out_ids || c->max_results == 0u)
-            return;
-        void* const mgr = *c->inv_mgr;
-        if (!valid_aligned_ptr(mgr))
-            return;
-
-        constexpr uint32_t kObjectInvPrefix = 0xA3000000u;
         for (uint32_t i = 1u; i <= c->max_probe && c->count < c->max_results; ++i) {
             const uint32_t candidate = kObjectInvPrefix | i;
-            void* const inv = c->inv_by_id(mgr, candidate);
+            void* const inv = c->inv_by_id(const_cast<uint8_t*>(mgr), candidate);
             if (valid_aligned_ptr(inv))
-                c->out_ids[c->count++] = static_cast<int32_t>(candidate);
+                add_unique_obj_inv_id(c, candidate);
         }
 #if TRUNK_COMBINER_HAS_SEH
     } __except (EXCEPTION_EXECUTE_HANDLER) {
@@ -729,7 +696,7 @@ void read_entity_ecs_unguarded(const uint8_t* ent,
             std::memcpy(&inv, g23 + 0x10u, sizeof(inv));
             if (valid_aligned_ptr(inv)) {
                 int32_t iid = -1;
-                std::memcpy(&iid, inv + 0x08u, sizeof(iid));
+                std::memcpy(&iid, inv + Scarlett1021Rvas::kInvIdOffset, sizeof(iid));
                 out.g23_inv_id = iid;
             }
         }
@@ -1021,13 +988,108 @@ void seh_submit_remove_tx(RemoveTxCall* c) noexcept
 #endif
 }
 
+struct SameInvTransferTxCall {
+    void* const* inv_mgr = nullptr;
+    void* (*inv_by_id)(void*, uint32_t) = nullptr;
+    uint32_t (*inv_ready)(uint32_t, uint64_t) = nullptr;
+    const uint32_t* no_tx_id = nullptr;
+    const uint8_t* no_item_id = nullptr;
+    uint64_t (*new_tx)(uint64_t, uint32_t, uint8_t, uint32_t) = nullptr;
+    void (*make_change)(void*, uint32_t, int64_t, const uint8_t*, uint32_t, uint8_t, uint32_t,
+                        const uint8_t*, uint64_t, uint8_t) = nullptr;
+    void (*add_change)(uint64_t, void*, uint8_t) = nullptr;
+    void (*free_change)(void*) = nullptr;
+    uint8_t (*add_removal)(uint64_t, void*, uint8_t) = nullptr;
+    void (*commit_tx)(uint64_t, uint32_t*, uint64_t*) = nullptr;
+    int32_t inv_id = -1;
+    uint32_t item_hash = 0u;
+    uint8_t src_guid[16]{};
+    uint8_t dst_parent_guid[16]{};
+    uint32_t slot_hash = 0u;
+    int64_t amount = 0;
+    bool ok = false;
+    bool faulted = false;
+};
+
+void seh_submit_transfer_same_inv_tx(SameInvTransferTxCall* c) noexcept
+{
+#if TRUNK_COMBINER_HAS_SEH
+    __try {
+#endif
+        void* const mgr = c->inv_mgr ? *c->inv_mgr : nullptr;
+        if (!valid_ptr(mgr))
+            return;
+        void* const inv = c->inv_by_id(mgr, static_cast<uint32_t>(c->inv_id));
+        if (!valid_ptr(inv))
+            return;
+
+        uint32_t id_field = 0u;
+        uint64_t storage = 0u;
+        uint64_t query = 0u;
+        std::memcpy(&id_field, static_cast<const uint8_t*>(inv) + Scarlett1021Rvas::kInvIdOffset,
+                    sizeof(id_field));
+        std::memcpy(&storage, static_cast<const uint8_t*>(inv) + Scarlett1021Rvas::kInvStorageOffset,
+                    sizeof(storage));
+        std::memcpy(&query, static_cast<const uint8_t*>(inv) + Scarlett1021Rvas::kInvQueryOffset,
+                    sizeof(query));
+        if (query < kMinValidPtr || (c->inv_ready && c->inv_ready(id_field, storage) == 0u))
+            return;
+
+        const uint32_t none_tx = *c->no_tx_id;
+        uint32_t tx_id = none_tx;
+        uint64_t tx = c->new_tx(query, Scarlett1021Rvas::kDefaultAddReason, 0u, 0u);
+        if (tx < kMinValidPtr)
+            return;
+
+        alignas(16) uint8_t change[0x200]{};
+        alignas(16) uint8_t inst_id[16]{};
+        alignas(16) uint8_t parent[16]{};
+        std::memcpy(inst_id, c->no_item_id, sizeof(inst_id));
+        std::memcpy(parent, c->dst_parent_guid, sizeof(parent));
+        const uint32_t slot = (c->slot_hash != 0u) ? c->slot_hash : Scarlett1021Rvas::kSlotIdNone;
+
+        c->make_change(change, c->item_hash, c->amount, parent, slot, 0u,
+                       Scarlett1021Rvas::kDefaultAddReason, inst_id, 0u, 1u);
+        c->add_change(tx, change, 0u);
+        c->free_change(change);
+
+        uint32_t change_count = 0u;
+        std::memcpy(&change_count,
+                    reinterpret_cast<const uint8_t*>(static_cast<uintptr_t>(tx)) +
+                        Scarlett1021Rvas::kTxChangeCountOff,
+                    sizeof(change_count));
+        if (change_count == 0u) {
+            discard_tx_raw(tx);
+            return;
+        }
+
+        InvRemovalRecord rem{};
+        rem.reason = Scarlett1021Rvas::kDefaultRemoveReason;
+        rem.item = c->item_hash;
+        rem.amount = c->amount;
+        std::memcpy(rem.instance, c->src_guid, sizeof(rem.instance));
+
+        if (c->add_removal(tx, &rem, 0u) != 0u) {
+            c->commit_tx(query, &tx_id, &tx);
+            c->ok = (tx_id != none_tx);
+        } else {
+            discard_tx_raw(tx);
+        }
+#if TRUNK_COMBINER_HAS_SEH
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        c->ok = false;
+        c->faulted = true;
+    }
+#endif
+}
+
 } // namespace
 
 Guid16 InvItemRecord128::guid() const noexcept
 {
-    Guid16 g{};
-    std::memcpy(g.bytes.data(), raw.data() + 0x00u, 16u);
-    return g;
+    Guid16 script_guid{};
+    std::memcpy(script_guid.bytes.data(), raw.data() + 0x00u, 16u);
+    return swap_script_guid_halves(script_guid);
 }
 
 uint32_t InvItemRecord128::item_hash() const noexcept
@@ -1039,9 +1101,9 @@ uint32_t InvItemRecord128::item_hash() const noexcept
 
 Guid16 InvItemRecord128::parent_guid() const noexcept
 {
-    Guid16 g{};
-    std::memcpy(g.bytes.data(), raw.data() + 0x14u, 16u);
-    return g;
+    Guid16 script_guid{};
+    std::memcpy(script_guid.bytes.data(), raw.data() + 0x14u, 16u);
+    return swap_script_guid_halves(script_guid);
 }
 
 uint32_t InvItemRecord128::slot_hash() const noexcept
@@ -1077,7 +1139,11 @@ void ScarlettInventoryEngine::reset() noexcept
     has_ecs_inspector_ = false;
     has_tx_pipeline_ = false;
     has_direct_qty_ = false;
-    faulted_ = false;
+    tree_faulted_ = false;
+    ecs_faulted_ = false;
+    tx_faulted_ = false;
+    qty_faulted_ = false;
+    db1_faulted_.store(false, std::memory_order_relaxed);
     image_base_ = 0u;
     image_size_ = 0u;
     inventory_manager_ = nullptr;
@@ -1114,7 +1180,7 @@ bool ScarlettInventoryEngine::resolve(uintptr_t image_base, uint64_t image_size,
     ResolveProbe probe{image_base, image_size};
     seh_probe_1021(&probe);
     if (probe.faulted) {
-        faulted_ = true;
+        tree_faulted_ = true;
         if (out_status)
             *out_status = "Image prologue probe faulted; falling back to script natives only";
         return false;
@@ -1190,6 +1256,22 @@ bool ScarlettInventoryEngine::resolve(uintptr_t image_base, uint64_t image_size,
     return verified_;
 }
 
+std::string ScarlettInventoryEngine::fault_summary() const
+{
+    std::string out;
+    auto append = [&](const char* label) {
+        if (!out.empty())
+            out += ", ";
+        out += label;
+    };
+    if (tree_faulted_) append("tree");
+    if (ecs_faulted_) append("ecs");
+    if (tx_faulted_) append("tx");
+    if (qty_faulted_) append("qty");
+    if (db1_faulted_.load(std::memory_order_relaxed)) append("db1");
+    return out;
+}
+
 bool ScarlettInventoryEngine::read_inventory_tree(int32_t inv_id,
                                                   std::vector<RawInventoryNode>& out_nodes,
                                                   uint32_t max_nodes,
@@ -1197,7 +1279,7 @@ bool ScarlettInventoryEngine::read_inventory_tree(int32_t inv_id,
                                                   bool skip_wardrobe_and_weapons) noexcept
 {
     out_nodes.clear();
-    if (!has_tree_reader_ || faulted_ || inv_id == -1 || inv_id == 0 || max_nodes == 0u)
+    if (!has_tree_reader() || inv_id == -1 || inv_id == 0 || max_nodes == 0u)
         return false;
 
     const uint32_t capped_nodes = (max_nodes > 512u) ? 512u : max_nodes;
@@ -1220,7 +1302,7 @@ bool ScarlettInventoryEngine::read_inventory_tree(int32_t inv_id,
 
     seh_read_inventory_tree(&call);
     if (call.faulted) {
-        faulted_ = true;
+        tree_faulted_ = true;
         return false;
     }
     if (!call.ok)
@@ -1242,7 +1324,7 @@ bool ScarlettInventoryEngine::read_inventory_subtree_by_guid(int32_t inv_id,
                                                              uint32_t max_depth) noexcept
 {
     out_nodes.clear();
-    if (!has_tree_reader_ || !guid_find_ || faulted_ || inv_id == -1 || inv_id == 0 ||
+    if (!has_tree_reader() || !guid_find_ || inv_id == -1 || inv_id == 0 ||
         root_guid.is_zero() || max_nodes == 0u) {
         return false;
     }
@@ -1268,7 +1350,7 @@ bool ScarlettInventoryEngine::read_inventory_subtree_by_guid(int32_t inv_id,
 
     seh_read_inventory_tree(&call);
     if (call.faulted) {
-        faulted_ = true;
+        tree_faulted_ = true;
         return false;
     }
     if (!call.ok)
@@ -1287,7 +1369,7 @@ bool ScarlettInventoryEngine::inspect_vehicle_storage_ecs(vise::NativeHandle veh
                                                           VehicleStorageEcsInfo& out_info) noexcept
 {
     out_info = {};
-    if (!has_ecs_inspector_ || faulted_ || !veh.valid())
+    if (!has_ecs_inspector() || !veh.valid())
         return false;
 
     std::array<EntityEcsStorageInfo, 24> slot_staging{};
@@ -1304,7 +1386,11 @@ bool ScarlettInventoryEngine::inspect_vehicle_storage_ecs(vise::NativeHandle veh
     call.max_g33_slots = static_cast<uint32_t>(slot_staging.size());
 
     seh_inspect_vehicle_storage_ecs(&call);
-    if (call.faulted || !call.resolved)
+    if (call.faulted) {
+        ecs_faulted_ = true;
+        return false;
+    }
+    if (!call.resolved)
         return false;
 
     out_info.resolved = true;
@@ -1326,7 +1412,7 @@ void ScarlettInventoryEngine::find_active_object_inventory_ids(std::vector<int32
                                                                uint32_t max_results) noexcept
 {
     out_ids.clear();
-    if (!has_tree_reader_ || faulted_ || max_probe == 0u || max_results == 0u)
+    if (!has_tree_reader() || max_probe == 0u || max_results == 0u)
         return;
 
     const uint32_t capped_res = (max_results > 128u) ? 128u : max_results;
@@ -1341,7 +1427,7 @@ void ScarlettInventoryEngine::find_active_object_inventory_ids(std::vector<int32
 
     seh_find_active_object_invs(&call);
     if (call.faulted) {
-        faulted_ = true;
+        tree_faulted_ = true;
         return;
     }
     try {
@@ -1397,13 +1483,51 @@ bool ScarlettInventoryEngine::read_ysc_entity_array(uint64_t array_ptr,
     return true;
 }
 
+bool ScarlettInventoryEngine::submit_transfer_same_inv_tx(int32_t inv_id,
+                                                          uint32_t item_hash,
+                                                          const Guid16& src_item_guid,
+                                                          const Guid16& dst_parent_guid,
+                                                          uint32_t slot_hash,
+                                                          int64_t amount) noexcept
+{
+    if (!has_tx_pipeline() || inv_id == -1 || inv_id == 0 ||
+        item_hash == 0u || amount <= 0 ||
+        src_item_guid.is_zero() || dst_parent_guid.is_zero()) {
+        return false;
+    }
+
+    SameInvTransferTxCall call{};
+    call.inv_mgr = inventory_manager_;
+    call.inv_by_id = inventory_by_id_;
+    call.inv_ready = inventory_ready_;
+    call.no_tx_id = no_tx_id_;
+    call.no_item_id = no_item_id_;
+    call.new_tx = new_tx_;
+    call.make_change = make_change_;
+    call.add_change = add_change_;
+    call.free_change = free_change_;
+    call.add_removal = add_removal_;
+    call.commit_tx = commit_tx_;
+    call.inv_id = inv_id;
+    call.item_hash = item_hash;
+    call.slot_hash = slot_hash;
+    call.amount = amount;
+    std::memcpy(call.src_guid, src_item_guid.bytes.data(), 16u);
+    std::memcpy(call.dst_parent_guid, dst_parent_guid.bytes.data(), 16u);
+
+    seh_submit_transfer_same_inv_tx(&call);
+    if (call.faulted)
+        tx_faulted_ = true;
+    return call.ok;
+}
+
 bool ScarlettInventoryEngine::submit_add_item_tx(int32_t dst_inv_id,
                                                  uint32_t item_hash,
                                                  int64_t amount,
                                                  const Guid16& dst_parent_guid,
                                                  uint32_t slot_hash) noexcept
 {
-    if (!has_tx_pipeline_ || faulted_ || dst_inv_id == -1 || dst_inv_id == 0 ||
+    if (!has_tx_pipeline() || dst_inv_id == -1 || dst_inv_id == 0 ||
         item_hash == 0u || amount <= 0 || dst_parent_guid.is_zero()) {
         return false;
     }
@@ -1427,7 +1551,7 @@ bool ScarlettInventoryEngine::submit_add_item_tx(int32_t dst_inv_id,
 
     seh_submit_add_tx(&call);
     if (call.faulted)
-        faulted_ = true;
+        tx_faulted_ = true;
     return call.ok;
 }
 
@@ -1436,7 +1560,7 @@ bool ScarlettInventoryEngine::submit_remove_item_tx(int32_t src_inv_id,
                                                     const Guid16& src_item_guid,
                                                     int64_t amount) noexcept
 {
-    if (!has_tx_pipeline_ || faulted_ || src_inv_id == -1 || src_inv_id == 0 ||
+    if (!has_tx_pipeline() || src_inv_id == -1 || src_inv_id == 0 ||
         item_hash == 0u || amount <= 0 || src_item_guid.is_zero()) {
         return false;
     }
@@ -1456,7 +1580,7 @@ bool ScarlettInventoryEngine::submit_remove_item_tx(int32_t src_inv_id,
 
     seh_submit_remove_tx(&call);
     if (call.faulted)
-        faulted_ = true;
+        tx_faulted_ = true;
     return call.ok;
 }
 
@@ -1464,7 +1588,7 @@ bool ScarlettInventoryEngine::set_stack_quantity_direct(int32_t inv_id,
                                                         const Guid16& item_guid,
                                                         int64_t new_quantity) noexcept
 {
-    if (!has_direct_qty_ || faulted_ || inv_id == -1 || inv_id == 0 ||
+    if (!has_direct_qty() || inv_id == -1 || inv_id == 0 ||
         item_guid.is_zero() || new_quantity < 0) {
         return false;
     }
@@ -1481,7 +1605,7 @@ bool ScarlettInventoryEngine::set_stack_quantity_direct(int32_t inv_id,
 
     seh_set_qty_direct(&call);
     if (call.faulted)
-        faulted_ = true;
+        qty_faulted_ = true;
     return call.ok;
 }
 
@@ -1490,7 +1614,8 @@ int64_t ScarlettInventoryEngine::lookup_item_stash_weight(uint32_t item_hash,
 {
     if (out_size_tag)
         *out_size_tag = 0u;
-    if (!verified_ || faulted_ || item_hash == 0u || image_base_ < kMinValidPtr ||
+    if (!verified_ || db1_faulted_.load(std::memory_order_relaxed) || item_hash == 0u ||
+        image_base_ < kMinValidPtr ||
         !in_image(Scarlett1021Rvas::kItemDb1RootPtr, sizeof(uintptr_t), image_size_)) {
         return 0;
     }
@@ -1499,8 +1624,10 @@ int64_t ScarlettInventoryEngine::lookup_item_stash_weight(uint32_t item_hash,
     call.db1_root_ptr_addr = image_base_ + Scarlett1021Rvas::kItemDb1RootPtr;
     call.item_hash = item_hash;
     seh_lookup_item_stash_weight(&call);
-    if (call.faulted)
+    if (call.faulted) {
+        db1_faulted_.store(true, std::memory_order_relaxed);
         return 0;
+    }
     if (out_size_tag)
         *out_size_tag = call.size_tag_hash;
     return call.weight;

@@ -1,0 +1,10 @@
+{
+  "schema": "vise.mod.v1",
+  "id": "money_uncap",
+  "name": "Money Uncap",
+  "version": "0.6.0",
+  "plugins": [
+    "plugins/money_uncap.asi"
+  ],
+  "load_order": 0
+}

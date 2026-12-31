@@ -1,0 +1,14 @@
+{
+  "config_version": 1,
+  "remove_money_cap": false,
+  "protect_saved_balances": true,
+  "uncap_ceiling": 2000000000,
+  "toggle_hotkey": "None",
+  "buckme_limit_text": "No Limit",
+  "hook_target": {
+    "build": "1.0.2.1",
+    "coff_timestamp": "0x6AF783D4",
+    "cap_query_rva": "0x2EB6BB0",
+    "expected_bytes_hex": "41 57 41 56 56 57 55 53 48 83 EC 68"
+  }
+}
