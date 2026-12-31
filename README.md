@@ -11,7 +11,7 @@ Two bags in the trunk and a third in your hands? Top up the bags you’ve alread
 [![Mode](https://img.shields.io/badge/Mode-Offline%20Story-1F2937?style=flat-square&labelColor=0D1117)](#compatibility)
 [![License](https://img.shields.io/badge/License-MIT-1F2937?style=flat-square&labelColor=0D1117)](LICENSE)
 
-[Mods](#pick-your-mod) • [Compatibility](#compatibility) • [Installation](#installation) • [Controls](#controls) • [Settings](#settings-and-save-data) • [For Developers](#for-developers)
+[Mods](#pick-your-mod) • [Compatibility](#compatibility) • [Installation](#installation) • [Controls](#controls) • [Settings](#settings-and-save-data) • [For Developers](#for-developers) • [Contributing](CONTRIBUTING.md)
 
 </div>
 
